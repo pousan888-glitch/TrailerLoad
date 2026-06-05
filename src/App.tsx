@@ -300,6 +300,30 @@ Keep the technical terminology accurate but the explanation clear for field oper
             allowTaint: true,
             backgroundColor: '#FFFFFF',
             onclone: (clonedDoc) => {
+              // Explicitly fix cargo card text overflows in HTML2Canvas to prevent clipping
+              const wrappers = clonedDoc.querySelectorAll('.cargo-text-wrapper');
+              wrappers.forEach((wr) => {
+                const wrapper = wr as HTMLElement;
+                wrapper.style.overflow = 'visible';
+                wrapper.style.height = '100%';
+                wrapper.style.maxHeight = 'none';
+                wrapper.style.display = 'flex';
+                wrapper.style.flexDirection = 'column';
+                wrapper.style.alignItems = 'center';
+                wrapper.style.justifyContent = 'center';
+                
+                const pTags = wrapper.querySelectorAll('p');
+                pTags.forEach((p) => {
+                  p.style.overflow = 'visible';
+                  p.style.lineHeight = '1.25';
+                  p.style.display = 'block';
+                  p.style.whiteSpace = 'normal';
+                  p.style.maxHeight = 'none';
+                  p.style.height = 'auto';
+                  p.style.paddingBottom = '1px'; // Give tiny breathing room for descenders
+                });
+              });
+
               const allElements = clonedDoc.getElementsByTagName('*');
               for (let j = 0; j < allElements.length; j++) {
                 const subEl = allElements[j] as HTMLElement;
@@ -619,13 +643,13 @@ Keep the technical terminology accurate but the explanation clear for field oper
                           }}
                           onDragEnd={(_, inf) => setManualPositions(p => ({...p, [item.id]: {x: dX + (inf.offset.y/0.8), y: dY + (inf.offset.x/0.8)}}))}
                           key={item.id}
-                          className={`absolute border-2 overflow-visible flex flex-col items-center justify-center p-0.5 cursor-move transition-all active:scale-95 group/cargo
+                          className={`cargo-card absolute border-2 overflow-visible flex flex-col items-center justify-center p-0.5 cursor-move transition-all active:scale-95 group/cargo
                             ${isB ? 'bg-amber-400 border-amber-600 text-amber-900' : isR ? 'bg-orange-500 border-orange-700 text-white' : isC ? 'bg-blue-500 border-blue-700 text-white' : 'bg-slate-400 border-slate-500 text-slate-900'}`}
                           style={{left: `${dY*0.8}px`, top: `${dX*0.8}px`, width: `${item.length*0.8}px`, height: `${item.width*0.8}px`}}
                         >
-                          <div className="flex flex-col items-center justify-center w-full px-0.5 overflow-hidden text-center pointer-events-none">
-                            <p className="text-[9px] sm:text-[11px] font-black uppercase break-words w-full leading-tight mb-0.5" style={{wordBreak: 'break-all'}}>{item.type}</p>
-                            <p className="text-[8px] sm:text-[9px] font-bold opacity-90 break-all w-full leading-none">{item.serialNumber}</p>
+                          <div className="cargo-text-wrapper flex flex-col items-center justify-center w-full px-0.5 overflow-visible text-center pointer-events-none select-none">
+                            <p className="text-[9px] sm:text-[11px] font-black uppercase break-words w-full text-center leading-normal mb-0.5" style={{wordBreak: 'break-all'}}>{item.type}</p>
+                            <p className="text-[8px] sm:text-[9px] font-extrabold opacity-95 break-all w-full text-center leading-normal" style={{wordBreak: 'break-all'}}>{item.serialNumber}</p>
                           </div>
                           
                           {isOverhanging && (
