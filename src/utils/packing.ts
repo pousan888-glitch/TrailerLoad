@@ -1,5 +1,91 @@
 import { CargoItem, TrailerPlan, PlacedItem } from '../types';
 
+export const SAFETY_GAP = 7.62;
+export const MAX_OVERHANG_CM = 150;
+
+export function isBasketItem(item: Pick<CargoItem, 'type' | 'serialNumber'>): boolean {
+  const text = `${item.type || ''} ${item.serialNumber || ''}`.toLowerCase();
+  return (
+    text.includes('basket') ||
+    text.includes('bsk') ||
+    text.includes('half height') ||
+    text.includes('half-height') ||
+    text.includes('open top') ||
+    text.includes('open-top')
+  );
+}
+
+export function isLooseToolItem(item: Pick<CargoItem, 'type' | 'length' | 'width'>): boolean {
+  const typeText = (item.type || '').toLowerCase();
+  if (
+    typeText.includes('loose tool') ||
+    typeText.includes('loosetool') ||
+    typeText.includes('loose_tool') ||
+    typeText.includes('tool box') ||
+    typeText.includes('toolbox') ||
+    typeText.includes('loose') ||
+    typeText.includes('hand tool') ||
+    typeText.includes('small tool')
+  ) {
+    return true;
+  }
+
+  const narrowerSide = Math.min(item.length || 0, item.width || 0);
+  if (
+    narrowerSide > 0 &&
+    narrowerSide <= 80 &&
+    (typeText.includes('pipe') ||
+      typeText.includes('skid') ||
+      typeText.includes('pallet') ||
+      typeText.includes('spool') ||
+      typeText.includes('drum'))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export interface UnplaceableItemInfo {
+  item: CargoItem;
+  reason: 'width' | 'length' | 'weight';
+}
+
+export function getUnplaceableItems(
+  items: CargoItem[],
+  trailerWidth: number,
+  trailerLength: number,
+  allowOverhang: boolean,
+  trailerCapacity: number
+): UnplaceableItemInfo[] {
+  const unplaceable: UnplaceableItemInfo[] = [];
+  for (const item of items) {
+    const al = Math.max(item.length || 0, item.width || 0);
+    const aw = Math.min(item.length || 0, item.width || 0);
+
+    if ((item.weight || 0) > trailerCapacity) {
+      unplaceable.push({ item, reason: 'weight' });
+      continue;
+    }
+    if (aw > trailerWidth) {
+      unplaceable.push({ item, reason: 'width' });
+      continue;
+    }
+    if (!allowOverhang) {
+      if (al > trailerLength) {
+        unplaceable.push({ item, reason: 'length' });
+      }
+    } else {
+      const maxLenWithOh = trailerLength + MAX_OVERHANG_CM;
+      const deckSupportPct = al > 0 ? trailerLength / al : 1;
+      if (al > maxLenWithOh || deckSupportPct < 0.7) {
+        unplaceable.push({ item, reason: 'length' });
+      }
+    }
+  }
+  return unplaceable;
+}
+
 function isValidPosition(
   x: number,
   y: number,
@@ -15,16 +101,11 @@ function isValidPosition(
   // 1. Must fit within width
   if (x < 0 || x + aw > trailerWidth) return false;
 
-  // 2. Must fit within length (considering overhang)
-  const isBasket = (item.type + item.serialNumber).toLowerCase().includes('basket');
+  // 2. Must fit within length (considering strict 150cm max overhang)
   let fitsLength = (y + al) <= trailerLength;
   
   if (!fitsLength && allowOverhang) {
-    const OH_LIMIT = 150;
-    const BASKET_LIMIT = 1250;
-    const ohLimit = isBasket ? Math.max(OH_LIMIT, BASKET_LIMIT - trailerLength) : OH_LIMIT;
-    const maxAllowedWithOh = trailerLength + ohLimit;
-    
+    const maxAllowedWithOh = trailerLength + MAX_OVERHANG_CM;
     const startsOnDeck = y < trailerLength;
     const deckSupport = trailerLength - y;
     const supportPct = (deckSupport / al) >= 0.7;
@@ -38,8 +119,6 @@ function isValidPosition(
   if (!fitsLength) return false;
 
   // 3. Must not overlap with any already placed items
-  const SAFETY_GAP = 7.62;
-
   for (const p of placedItems) {
     const overlapsP = !(
       x + aw + SAFETY_GAP <= p.x ||
@@ -51,7 +130,7 @@ function isValidPosition(
   }
 
   // 4. Special rule: loose tool alongside basket and centering
-  const isLooseTool = (item.type + '').toLowerCase().includes('loose tool');
+  const isLooseTool = isLooseToolItem(item);
   if (isLooseTool) {
     const centerX = (trailerWidth - aw) / 2;
     const isCentered = Math.abs(x - centerX) < 1;
@@ -60,7 +139,7 @@ function isValidPosition(
       
       // Must be alongside a basket (Y ranges overlap and placed item is a basket)
       const hasOverlappingBasket = placedItems.some(p => {
-        const isPBasket = (p.type + p.serialNumber).toLowerCase().includes('basket');
+        const isPBasket = isBasketItem(p);
         const overlapsY = !(y + al <= p.y || p.y + p.length <= y);
         return isPBasket && overlapsY;
       });
@@ -89,8 +168,7 @@ function findBestPosition(
     return null;
   }
 
-  const isLooseTool = (item.type + '').toLowerCase().includes('loose tool');
-  const SAFETY_GAP = 7.62;
+  const isLooseTool = isLooseToolItem(item);
 
   // Collect candidate Y coordinates
   const yCandidatesSet = new Set<number>([0]);
@@ -145,7 +223,6 @@ function packLooseToolsInTrailer(
   let placed = [...placedInThisTrailer];
   let unplaced = [...looseToPack];
   let weightAdded = 0;
-  const SAFETY_GAP = 7.62;
 
   let placedAny = true;
   while (placedAny && unplaced.length > 0) {
@@ -223,7 +300,7 @@ function packLooseToolsInTrailer(
             // Check alongside basket rule if disabled
             if (!allowLooseToolAlongsideBasket) {
               for (const p of placed) {
-                const isPBasket = (p.type + p.serialNumber).toLowerCase().includes('basket');
+                const isPBasket = isBasketItem(p);
                 const overlapsY = !(y + al + SAFETY_GAP <= p.y || p.y + p.length + SAFETY_GAP <= y);
                 if (isPBasket && overlapsY) {
                   ok = false;
@@ -269,7 +346,7 @@ function packLooseToolsInTrailer(
 
           if (fitsLength) {
             const hasOverlappingBasket = placed.some(p => {
-              const isPBasket = (p.type + p.serialNumber).toLowerCase().includes('basket');
+              const isPBasket = isBasketItem(p);
               const overlapsY = !(y + al <= p.y || p.y + p.length <= y);
               return isPBasket && overlapsY;
             });
@@ -505,7 +582,12 @@ export function packCargo(
   allowLooseToolAlongsideBasket: boolean = false
 ): TrailerPlan[] {
   const trailers: TrailerPlan[] = [];
-  let unplacedItems = [...items];
+  const unplaceableSet = new Set(
+    getUnplaceableItems(items, trailerWidth, trailerLength, allowOverhang, trailerCapacity)
+      .filter(u => u.item.manualTrailerIndex === undefined)
+      .map(u => u.item.id)
+  );
+  let unplacedItems = items.filter(item => !unplaceableSet.has(item.id));
   let currentTrailerIdx = 0;
 
   const maxManualIdx = items.reduce((max, item) => 
@@ -517,8 +599,8 @@ export function packCargo(
     let currentWeight = 0;
 
     const manuallyAssignedItems = unplacedItems.filter(item => item.manualTrailerIndex === currentTrailerIdx);
-    const manualNonLoose = manuallyAssignedItems.filter(item => !(item.type || '').toLowerCase().includes('loose tool'));
-    const manualLoose = manuallyAssignedItems.filter(item => (item.type || '').toLowerCase().includes('loose tool'));
+    const manualNonLoose = manuallyAssignedItems.filter(item => !isLooseToolItem(item));
+    const manualLoose = manuallyAssignedItems.filter(item => isLooseToolItem(item));
 
     for (const item of manualNonLoose) {
       const pos = findBestPosition(
@@ -545,7 +627,7 @@ export function packCargo(
       } else {
         const al = Math.max(item.length, item.width);
         const aw = Math.min(item.length, item.width);
-        const currentY = placedInThisTrailer.reduce((max, p) => Math.max(max, p.y + p.length), 0) + (placedInThisTrailer.length > 0 ? 7.62 : 0);
+        const currentY = placedInThisTrailer.reduce((max, p) => Math.max(max, p.y + p.length), 0) + (placedInThisTrailer.length > 0 ? SAFETY_GAP : 0);
         
         placedInThisTrailer.push({
           ...item,
@@ -560,8 +642,8 @@ export function packCargo(
     }
 
     const automaticItems = unplacedItems.filter(item => item.manualTrailerIndex === undefined);
-    const autoNonLoose = automaticItems.filter(item => !(item.type || '').toLowerCase().includes('loose tool'));
-    const autoLoose = automaticItems.filter(item => (item.type || '').toLowerCase().includes('loose tool'));
+    const autoNonLoose = automaticItems.filter(item => !isLooseToolItem(item));
+    const autoLoose = automaticItems.filter(item => isLooseToolItem(item));
 
     // Use Best-Fit subset optimization so remaining space is utilized as fully as possible
     const { items: bestAutoNonLoose, placements: bestAutoPlacements } = findBestFitCombination(
@@ -575,8 +657,47 @@ export function packCargo(
       currentWeight
     );
 
+    // Try ordering the chosen items heaviest-first toward the headboard (y = 0) for better CoG & SLB blocking
+    let finalAutoPlacements = bestAutoPlacements;
+    if (bestAutoNonLoose.length > 1) {
+      const heavierFirst = [...bestAutoNonLoose].sort((a, b) => {
+        const wDiff = (b.weight || 0) - (a.weight || 0);
+        if (wDiff !== 0) return wDiff;
+        return getItemScore(b) - getItemScore(a);
+      });
+      const simPlaced = [...placedInThisTrailer];
+      let simWeight = currentWeight;
+      const orderedPlacements: PlacedItem[] = [];
+      let allFit = true;
+
+      for (const item of heavierFirst) {
+        const pos = findBestPosition(
+          item,
+          simPlaced,
+          trailerWidth,
+          trailerLength,
+          allowOverhang,
+          allowLooseToolAlongsideBasket,
+          trailerCapacity,
+          simWeight
+        );
+        if (!pos) {
+          allFit = false;
+          break;
+        }
+        const pItem: PlacedItem = { ...item, ...pos };
+        simPlaced.push(pItem);
+        orderedPlacements.push(pItem);
+        simWeight += (item.weight || 0);
+      }
+
+      if (allFit && orderedPlacements.length === bestAutoNonLoose.length) {
+        finalAutoPlacements = orderedPlacements;
+      }
+    }
+
     const chosenAutoIds = new Set(bestAutoNonLoose.map(i => i.id));
-    placedInThisTrailer.push(...bestAutoPlacements);
+    placedInThisTrailer.push(...finalAutoPlacements);
     currentWeight += bestAutoNonLoose.reduce((sum, item) => sum + (item.weight || 0), 0);
 
     const remainingAutoNonLoose = autoNonLoose.filter(item => !chosenAutoIds.has(item.id));
@@ -723,12 +844,8 @@ export function repackTrailerSpace(
     return { updatedCargo: cargo, movedCount: 0, pulledItemIds: [] };
   }
 
-  const nonLooseCandidates = laterItems.filter(
-    item => !(item.type || '').toLowerCase().includes('loose tool')
-  );
-  const looseCandidates = laterItems.filter(
-    item => (item.type || '').toLowerCase().includes('loose tool')
-  );
+  const nonLooseCandidates = laterItems.filter(item => !isLooseToolItem(item));
+  const looseCandidates = laterItems.filter(item => isLooseToolItem(item));
 
   const { items: chosenNonLoose, placements: nonLoosePlacements } = findBestFitCombination(
     nonLooseCandidates,
@@ -839,4 +956,129 @@ export function fillAllTrailerGaps(
 
   return { updatedCargo: workingCargo, movedCount: totalMoved, pulledItemIds: allPulledIds };
 }
+
+export interface TrailerWeightMetrics {
+  totalWeight: number;
+  center50Weight: number;
+  center50Pct: number;
+  is6050Violated: boolean;
+  cogY: number;
+  cogYPct: number;
+  isTailHeavy: boolean;
+  cogX: number;
+  lateralOffsetPct: number;
+  isLateralOffCenter: boolean;
+}
+
+export function computeTrailerWeightMetrics(
+  items: Array<{ x: number; y: number; width: number; length: number; weight: number }>,
+  trailerWidth: number,
+  trailerLength: number
+): TrailerWeightMetrics {
+  const totalWeight = items.reduce((sum, it) => sum + (it.weight || 0), 0);
+  if (totalWeight <= 0 || trailerLength <= 0 || trailerWidth <= 0) {
+    return {
+      totalWeight: 0,
+      center50Weight: 0,
+      center50Pct: 0,
+      is6050Violated: false,
+      cogY: trailerLength / 2,
+      cogYPct: 50,
+      isTailHeavy: false,
+      cogX: trailerWidth / 2,
+      lateralOffsetPct: 0,
+      isLateralOffCenter: false
+    };
+  }
+
+  const centerStart = trailerLength * 0.25;
+  const centerEnd = trailerLength * 0.75;
+
+  let center50Weight = 0;
+  let momentY = 0;
+  let momentX = 0;
+
+  for (const item of items) {
+    const wt = item.weight || 0;
+    const len = Math.max(1, item.length);
+    const overlapStart = Math.max(item.y, centerStart);
+    const overlapEnd = Math.min(item.y + len, centerEnd);
+    if (overlapEnd > overlapStart) {
+      center50Weight += wt * ((overlapEnd - overlapStart) / len);
+    }
+    momentY += wt * (item.y + len / 2);
+    momentX += wt * (item.x + item.width / 2);
+  }
+
+  const center50Pct = (center50Weight / totalWeight) * 100;
+  const cogY = momentY / totalWeight;
+  const cogYPct = (cogY / trailerLength) * 100;
+  const cogX = momentX / totalWeight;
+  const lateralOffsetPct = (Math.abs(cogX - trailerWidth / 2) / trailerWidth) * 100;
+
+  return {
+    totalWeight,
+    center50Weight,
+    center50Pct,
+    is6050Violated: center50Pct > 60.05,
+    cogY,
+    cogYPct,
+    isTailHeavy: cogYPct > 60,
+    cogX,
+    lateralOffsetPct,
+    isLateralOffCenter: lateralOffsetPct > 15
+  };
+}
+
+export interface DragCollisionResult {
+  outOfBounds: boolean;
+  overhangViolation: boolean;
+  collidingIds: string[];
+}
+
+export function checkCargoCollision(
+  targetId: string,
+  x: number,
+  y: number,
+  width: number,
+  length: number,
+  otherItems: Array<{ id: string; x: number; y: number; width: number; length: number }>,
+  trailerWidth: number,
+  trailerLength: number,
+  allowOverhang: boolean
+): DragCollisionResult {
+  const outOfBounds =
+    x < -0.5 ||
+    y < -0.5 ||
+    x + width > trailerWidth + 0.5 ||
+    (!allowOverhang && y + length > trailerLength + 0.5) ||
+    (allowOverhang && y + length > trailerLength + MAX_OVERHANG_CM + 0.5);
+
+  let overhangViolation = false;
+  if (allowOverhang && y + length > trailerLength) {
+    const onDeck = Math.max(0, trailerLength - y);
+    const supportPct = length > 0 ? onDeck / length : 1;
+    const ohDist = y + length - trailerLength;
+    if (supportPct < 0.7 || ohDist > MAX_OVERHANG_CM + 0.5 || y >= trailerLength) {
+      overhangViolation = true;
+    }
+  }
+
+  const collidingIds: string[] = [];
+  for (const p of otherItems) {
+    if (p.id === targetId) continue;
+    const overlaps = !(
+      x + width + SAFETY_GAP <= p.x + 0.1 ||
+      p.x + p.width + SAFETY_GAP <= x + 0.1 ||
+      y + length + SAFETY_GAP <= p.y + 0.1 ||
+      p.y + p.length + SAFETY_GAP <= y + 0.1
+    );
+    if (overlaps) {
+      collidingIds.push(p.id);
+    }
+  }
+
+  return { outOfBounds, overhangViolation, collidingIds };
+}
+
 

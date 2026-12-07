@@ -76,7 +76,19 @@ export const translations = {
     resetAuto: "Auto-Optimize",
     repackedItemsMsg: "Filled space with {count} optimal item(s).",
     repackedNoFitMsg: "No remaining items fit into this trailer's free space.",
-    resetAutoMsg: "Re-optimized all trailers for maximum efficiency."
+    resetAutoMsg: "Re-optimized all trailers for maximum efficiency.",
+    unplaceableTitle: "Items Exceeding Trailer Limits (Cannot Place)",
+    reasonWidth: "Width exceeds trailer bed",
+    reasonLength: "Length exceeds max limit (incl. 1.5m OH / 70% support)",
+    reasonWeight: "Weight exceeds trailer SWL",
+    rule6050: "60/50 Rule",
+    cogLabel: "CoG",
+    rule6050Warn: "Center 50% > 60%",
+    tailHeavyWarn: "Tail-Heavy CoG",
+    lateralOffCenterWarn: "Off-Center Lateral CoG",
+    slbOk: "SLB Balanced",
+    dragCollisionWarn: "Cannot place overlapping or closer than 7.62cm (3\") safety gap.",
+    dragGapAlert: "GAP < 7.6cm"
   },
   th: {
     projectName: "โครงการ: ",
@@ -154,7 +166,19 @@ export const translations = {
     resetAuto: "จัดเรียงอัตโนมัติ",
     repackedItemsMsg: "ดึงสินค้าที่วางได้พอดีมาเติมพื้นที่แล้ว {count} ชิ้น",
     repackedNoFitMsg: "ไม่มีสินค้าจากคันถัดไปที่ขนาดพอดีกับพื้นที่ว่างนี้",
-    resetAutoMsg: "จัดเรียงสินค้าทุกคันใหม่เพื่อใช้พื้นที่คุ้มค่าที่สุดแล้ว"
+    resetAutoMsg: "จัดเรียงสินค้าทุกคันใหม่เพื่อใช้พื้นที่คุ้มค่าที่สุดแล้ว",
+    unplaceableTitle: "พบสินค้าขนาดหรือน้ำหนักเกินขีดจำกัดเทรลเลอร์ (ไม่สามารถจัดวางได้)",
+    reasonWidth: "ความกว้างเกินพื้นเทรลเลอร์",
+    reasonLength: "ความยาวเกินลิมิต (รวมยื่น 1.5 ม. / รองรับ ≥ 70%)",
+    reasonWeight: "น้ำหนักเกินพิกัด SWL",
+    rule6050: "กฎ 60/50",
+    cogLabel: "CoG",
+    rule6050Warn: "กลางรถเกิน 60%",
+    tailHeavyWarn: "น้ำหนักเทท้ายรถ",
+    lateralOffCenterWarn: "น้ำหนักเอียงซ้าย/ขวา",
+    slbOk: "สมดุล SLB ผ่าน",
+    dragCollisionWarn: "ไม่สามารถวางทับซ้อนหรือชิดกว่า 7.62 ซม. (3 นิ้ว) ได้",
+    dragGapAlert: "ระยะห่าง < 7.6 ซม."
   }
 };
 

@@ -22,12 +22,23 @@ import {
   Sparkles,
   Loader2,
   Shield,
-  RefreshCw
+  RefreshCw,
+  AlertTriangle
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { GoogleGenAI } from "@google/genai";
 import { CargoItem, TrailerPlan } from './types';
-import { packCargo, repackTrailerSpace, fillAllTrailerGaps } from './utils/packing';
+import {
+  packCargo,
+  repackTrailerSpace,
+  fillAllTrailerGaps,
+  getUnplaceableItems,
+  computeTrailerWeightMetrics,
+  checkCargoCollision,
+  isBasketItem,
+  isLooseToolItem,
+  MAX_OVERHANG_CM
+} from './utils/packing';
 import { translations, Language } from './translations';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
@@ -47,6 +58,14 @@ export default function App() {
   const [movedOutFrom, setMovedOutFrom] = useState<Record<string, number[]>>({});
   const [repackNotice, setRepackNotice] = useState<string | null>(null);
   const [draggedItemId, setDraggedItemId] = useState<string | null>(null);
+  const [dragCollisionAlert, setDragCollisionAlert] = useState<{
+    trailerId: string;
+    activeId: string;
+    collidingIds: string[];
+    outOfBounds: boolean;
+    overhangViolation: boolean;
+  } | null>(null);
+  const [dragResetNonce, setDragResetNonce] = useState<Record<string, number>>({});
   const [lang, setLang] = useState<Language>('th');
   const t = translations;
 
@@ -116,6 +135,10 @@ export default function App() {
     rig: 'COSL GIFT',
     segment: 'Testing'
   });
+
+  const unplaceableItems = useMemo(() => {
+    return getUnplaceableItems(cargo, trailerWidth, trailerLength, allowOverhang, trailerCapacity);
+  }, [cargo, trailerWidth, trailerLength, allowOverhang, trailerCapacity]);
 
   const trailers = useMemo(() => {
     return packCargo(cargo, trailerWidth, trailerLength, allowOverhang, trailerCapacity, allowLooseToolAlongsideBasket);
@@ -382,166 +405,266 @@ Keep the technical terminology accurate but the explanation clear for field oper
     try {
       // Allow UI to stabilize
       await new Promise(r => setTimeout(r, 600));
-      const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4', compress: true });
-      
+      const pdf = new jsPDF({ orientation: 'l', unit: 'mm', format: 'a4', compress: true });
+      const PAGE_W = 297;
+      const PAGE_H = 210;
+      const MARGIN_X = 10;
+      const CONTENT_TOP = 20;
+      const BOTTOM_LIMIT = PAGE_H - 9; // 201mm
+      const MAX_W = PAGE_W - MARGIN_X * 2; // 277mm
+      const MAX_H = BOTTOM_LIMIT - CONTENT_TOP; // 181mm
+
       // Capture all major report sections
       const sections = reportRef.current.querySelectorAll('.trailer-card, .ai-insights-section, .guidelines-section');
-      const sectionsArray = Array.from(sections);
-      
-      for (let i = 0; i < sectionsArray.length; i += 2) {
-        if (i > 0) pdf.addPage('a4', 'p');
-        const pageNum = Math.floor(i / 2) + 1;
-        const totalPagesPred = Math.ceil(sectionsArray.length / 2);
-        
-        pdf.setFontSize(14);
-        pdf.setTextColor(30, 41, 59);
-        pdf.text(`PROJECT: ${projectName.toUpperCase()}`, 15, 12);
-        pdf.setFontSize(9);
-        pdf.setTextColor(100, 116, 139);
-        pdf.text(`Loading Deck Plan - Page ${pageNum}/${totalPagesPred} | Date: ${new Date().toLocaleDateString()}`, 15, 17);
+      const sectionsArray = Array.from(sections) as HTMLElement[];
 
-        const capture = async (el: HTMLElement) => {
-          return await html2canvas(el, {
-            scale: 2.0,
-            useCORS: true,
-            logging: false,
-            allowTaint: true,
-            backgroundColor: '#FFFFFF',
-            onclone: (clonedDoc) => {
-              // Reset any Framer Motion transforms on cargo cards in the PDF capture to prevent alignment shifting
-              const cargoCards = clonedDoc.querySelectorAll('.cargo-card');
-              cargoCards.forEach((card) => {
-                const c = card as HTMLElement;
-                c.style.transform = 'none';
-                c.style.webkitTransform = 'none';
+      const capture = async (el: HTMLElement) => {
+        const bedEl = el.querySelector('.trailer-bed') as HTMLElement | null;
+        const bedWidth = bedEl ? parseFloat(bedEl.style.width || '960') : 960;
+        const captureWidth = el.classList.contains('trailer-card')
+          ? Math.max(1140, Math.ceil(bedWidth + 220))
+          : 1140;
+
+        return await html2canvas(el, {
+          scale: 2.2,
+          useCORS: true,
+          logging: false,
+          allowTaint: true,
+          backgroundColor: '#FFFFFF',
+          windowWidth: captureWidth + 100,
+          onclone: (clonedDoc, clonedEl) => {
+            clonedEl.style.width = `${captureWidth}px`;
+            clonedEl.style.maxWidth = `${captureWidth}px`;
+            clonedEl.style.margin = '0';
+            clonedEl.style.boxShadow = 'none';
+
+            // Compact the deck preview container so trailer fills the card without excessive blank space
+            const deckContainers = clonedEl.querySelectorAll('.overflow-x-auto');
+            deckContainers.forEach((dc) => {
+              const container = dc as HTMLElement;
+              container.style.minHeight = '0';
+              container.style.overflow = 'visible';
+              container.style.paddingTop = '44px';
+              container.style.paddingBottom = '42px';
+              container.style.paddingLeft = allowOverhang ? '32px' : '24px';
+              container.style.paddingRight = allowOverhang ? '130px' : '24px';
+            });
+
+            // Boost card header & metadata readability
+            const cardTitles = clonedEl.querySelectorAll('h4');
+            cardTitles.forEach((h4) => {
+              (h4 as HTMLElement).style.fontSize = '20px';
+            });
+
+            const metaRows = clonedEl.querySelectorAll('[class*="text-[10px]"]');
+            metaRows.forEach((m) => {
+              (m as HTMLElement).style.fontSize = '12px';
+            });
+
+            // Boost table readability
+            const tables = clonedEl.querySelectorAll('table');
+            tables.forEach((tbl) => {
+              (tbl as HTMLElement).style.fontSize = '13px';
+              tbl.querySelectorAll('th, td').forEach((cell) => {
+                const c = cell as HTMLElement;
+                c.style.fontSize = '13px';
+                c.style.paddingTop = '7px';
+                c.style.paddingBottom = '7px';
               });
+            });
 
-              // Style size badges robustly for html2canvas to ensure vertical and horizontal centering
-              const sizeBadges = clonedDoc.querySelectorAll('.trailer-bed-size-badge');
-              sizeBadges.forEach((b) => {
-                const badge = b as HTMLElement;
-                badge.style.display = 'inline-block';
-                badge.style.lineHeight = '1.2';
-                badge.style.paddingTop = '4px';
-                badge.style.paddingBottom = '4px';
-                badge.style.paddingLeft = '8px';
-                badge.style.paddingRight = '8px';
-                badge.style.verticalAlign = 'middle';
-                badge.style.textAlign = 'center';
-              });
+            // Boost ruler labels (0M, 1M, ...)
+            const rulerTexts = clonedEl.querySelectorAll('.trailer-bed-ruler span, .absolute.-top-7 span');
+            rulerTexts.forEach((rt) => {
+              (rt as HTMLElement).style.fontSize = '11px';
+            });
 
-              // Style overhang badges and their parent containers robustly for html2canvas.
-              // We convert flex containers to block layout with text-align: center to bypass html2canvas flex centering bugs.
-              const overhangBadges = clonedDoc.querySelectorAll('.overhang-badge');
-              overhangBadges.forEach((b) => {
-                const badge = b as HTMLElement;
-                badge.style.display = 'inline-block';
-                badge.style.verticalAlign = 'middle';
-                badge.style.textAlign = 'center';
-                badge.style.lineHeight = '1.2';
-                badge.style.paddingTop = '4px';
-                badge.style.paddingBottom = '4px';
-                badge.style.paddingLeft = '8px';
-                badge.style.paddingRight = '8px';
-                badge.style.margin = '0 3px';
-                badge.style.float = 'none';
-                badge.style.boxSizing = 'border-box';
-                
-                // Process the parent container (which originally has 'flex gap-1 items-center justify-center')
-                const parent = badge.parentElement;
-                if (parent) {
-                  parent.style.display = 'block';
-                  parent.style.textAlign = 'center';
-                  parent.style.width = '100%';
-                  parent.style.margin = '0 auto';
-                  parent.style.whiteSpace = 'nowrap';
-                  
-                  // Process the grandparent (which has 'absolute -bottom-7 left-0 w-full flex flex-col items-center gap-0.5')
-                  const grandparent = parent.parentElement;
-                  if (grandparent) {
-                    grandparent.style.display = 'block';
-                    grandparent.style.textAlign = 'center';
-                    grandparent.style.width = '100%';
-                    grandparent.style.left = '0';
-                    grandparent.style.right = '0';
-                  }
-                }
-              });
+            // Reset any Framer Motion transforms on cargo cards and adapt text size to box size
+            const cargoCards = clonedEl.querySelectorAll('.cargo-card');
+            cargoCards.forEach((card) => {
+              const c = card as HTMLElement;
+              c.style.transform = 'none';
+              c.style.webkitTransform = 'none';
 
-              // Explicitly fix cargo card text overflows in HTML2Canvas to prevent clipping
-              const wrappers = clonedDoc.querySelectorAll('.cargo-text-wrapper');
-              wrappers.forEach((wr) => {
-                const wrapper = wr as HTMLElement;
-                wrapper.style.overflow = 'visible';
-                wrapper.style.height = '100%';
-                wrapper.style.maxHeight = 'none';
-                wrapper.style.display = 'flex';
-                wrapper.style.flexDirection = 'column';
-                wrapper.style.alignItems = 'center';
-                wrapper.style.justifyContent = 'center';
-                
-                const pTags = wrapper.querySelectorAll('p');
-                pTags.forEach((p) => {
-                  p.style.overflow = 'visible';
-                  p.style.lineHeight = '1.25';
-                  p.style.display = 'block';
-                  p.style.whiteSpace = 'normal';
-                  p.style.maxHeight = 'none';
-                  p.style.height = 'auto';
-                  p.style.paddingBottom = '1px'; // Give tiny breathing room for descenders
-                });
-              });
-
-              const allElements = clonedDoc.getElementsByTagName('*');
-              for (let j = 0; j < allElements.length; j++) {
-                const subEl = allElements[j] as HTMLElement;
-                if (subEl.classList.contains('no-print')) subEl.style.display = 'none';
-                if (subEl.classList.contains('print:flex')) subEl.style.display = 'flex';
-                if (subEl.classList.contains('print:block')) subEl.style.display = 'block';
-
-                const style = window.getComputedStyle(subEl);
-                const isModern = (v: string) => v.includes('oklch') || v.includes('oklab');
-                if (isModern(style.color)) subEl.style.color = '#1e293b';
-                if (isModern(style.backgroundColor)) subEl.style.backgroundColor = '#ffffff';
-
-                if (subEl instanceof HTMLInputElement && subEl.value) {
-                  const span = clonedDoc.createElement('span');
-                  span.innerText = subEl.value;
-                  span.style.fontSize = '12px';
-                  span.style.fontWeight = 'bold';
-                  subEl.parentNode?.replaceChild(span, subEl);
+              const boxW = parseFloat(c.style.width || '0') || c.offsetWidth;
+              const boxH = parseFloat(c.style.height || '0') || c.offsetHeight;
+              const pTags = c.querySelectorAll('.cargo-text-wrapper p');
+              if (pTags.length >= 2) {
+                const titleP = pTags[0] as HTMLElement;
+                const serialP = pTags[1] as HTMLElement;
+                if (boxH >= 90 && boxW >= 120) {
+                  titleP.style.fontSize = '15px';
+                  serialP.style.fontSize = '13px';
+                } else if (boxH >= 50 && boxW >= 70) {
+                  titleP.style.fontSize = '12px';
+                  serialP.style.fontSize = '10px';
+                } else {
+                  titleP.style.fontSize = '9.5px';
+                  serialP.style.fontSize = '8.5px';
                 }
               }
+            });
+
+            // Style size and SLB metric badges robustly for html2canvas
+            const sizeBadges = clonedEl.querySelectorAll('.trailer-bed-size-badge');
+            sizeBadges.forEach((b) => {
+              const badge = b as HTMLElement;
+              badge.style.display = 'inline-block';
+              badge.style.fontSize = '11px';
+              badge.style.lineHeight = '1.2';
+              badge.style.paddingTop = '4px';
+              badge.style.paddingBottom = '4px';
+              badge.style.paddingLeft = '9px';
+              badge.style.paddingRight = '9px';
+              badge.style.verticalAlign = 'middle';
+              badge.style.textAlign = 'center';
+            });
+
+            // Style overhang badges and their parent containers robustly for html2canvas
+            const overhangBadges = clonedEl.querySelectorAll('.overhang-badge');
+            overhangBadges.forEach((b) => {
+              const badge = b as HTMLElement;
+              badge.style.display = 'inline-block';
+              badge.style.verticalAlign = 'middle';
+              badge.style.textAlign = 'center';
+              badge.style.fontSize = '9.5px';
+              badge.style.lineHeight = '1.2';
+              badge.style.paddingTop = '4px';
+              badge.style.paddingBottom = '4px';
+              badge.style.paddingLeft = '8px';
+              badge.style.paddingRight = '8px';
+              badge.style.margin = '0 3px';
+              badge.style.float = 'none';
+              badge.style.boxSizing = 'border-box';
+
+              const parent = badge.parentElement;
+              if (parent) {
+                parent.style.display = 'block';
+                parent.style.textAlign = 'center';
+                parent.style.width = '100%';
+                parent.style.margin = '0 auto';
+                parent.style.whiteSpace = 'nowrap';
+
+                const grandparent = parent.parentElement;
+                if (grandparent) {
+                  grandparent.style.display = 'block';
+                  grandparent.style.textAlign = 'center';
+                  grandparent.style.width = '100%';
+                  grandparent.style.left = '0';
+                  grandparent.style.right = '0';
+                }
+              }
+            });
+
+            // Fix cargo card text overflows in html2canvas
+            const wrappers = clonedEl.querySelectorAll('.cargo-text-wrapper');
+            wrappers.forEach((wr) => {
+              const wrapper = wr as HTMLElement;
+              wrapper.style.overflow = 'visible';
+              wrapper.style.height = '100%';
+              wrapper.style.maxHeight = 'none';
+              wrapper.style.display = 'flex';
+              wrapper.style.flexDirection = 'column';
+              wrapper.style.alignItems = 'center';
+              wrapper.style.justifyContent = 'center';
+
+              const pTags = wrapper.querySelectorAll('p');
+              pTags.forEach((p) => {
+                p.style.overflow = 'visible';
+                p.style.lineHeight = '1.2';
+                p.style.display = 'block';
+                p.style.whiteSpace = 'normal';
+                p.style.maxHeight = 'none';
+                p.style.height = 'auto';
+                p.style.paddingBottom = '1px';
+              });
+            });
+
+            const allElements = clonedEl.getElementsByTagName('*');
+            for (let j = 0; j < allElements.length; j++) {
+              const subEl = allElements[j] as HTMLElement;
+              if (subEl.classList.contains('no-print')) subEl.style.display = 'none';
+              if (subEl.classList.contains('print:flex')) {
+                subEl.style.display = 'flex';
+                subEl.style.fontSize = '12px';
+              }
+              if (subEl.classList.contains('print:block')) subEl.style.display = 'block';
+
+              const style = window.getComputedStyle(subEl);
+              const isModern = (v: string) => v.includes('oklch') || v.includes('oklab');
+              if (isModern(style.color)) subEl.style.color = '#1e293b';
+              if (isModern(style.backgroundColor)) subEl.style.backgroundColor = '#ffffff';
+
+              if (subEl instanceof HTMLInputElement && subEl.value) {
+                const span = clonedDoc.createElement('span');
+                span.innerText = subEl.value;
+                span.style.fontSize = '12px';
+                span.style.fontWeight = 'bold';
+                subEl.parentNode?.replaceChild(span, subEl);
+              }
             }
-          });
-        };
-
-        const canvas1 = await capture(sectionsArray[i] as HTMLElement);
-        const imgData1 = canvas1.toDataURL('image/jpeg', 0.85);
-        const imgProps1 = pdf.getImageProperties(imgData1);
-        let pdfW = 180;
-        let pdfH1 = (imgProps1.height * pdfW) / imgProps1.width;
-
-        if (i + 1 < sectionsArray.length) {
-          const canvas2 = await capture(sectionsArray[i+1] as HTMLElement);
-          const imgData2 = canvas2.toDataURL('image/jpeg', 0.85);
-          const imgProps2 = pdf.getImageProperties(imgData2);
-          let pdfH2 = (imgProps2.height * pdfW) / imgProps2.width;
-
-          if (22 + pdfH1 + 10 + pdfH2 > 270) {
-            const factor = 240 / (pdfH1 + pdfH2);
-            pdfH1 *= factor; pdfH2 *= factor; pdfW *= factor;
           }
-          pdf.addImage(imgData1, 'JPEG', 15, 22, pdfW, pdfH1);
-          pdf.addImage(imgData2, 'JPEG', 15, 22 + pdfH1 + 10, pdfW, pdfH2);
-        } else {
-          if (pdfH1 > 250) {
-            const factor = 250 / pdfH1;
-            pdfH1 *= factor; pdfW *= factor;
-          }
-          pdf.addImage(imgData1, 'JPEG', 15, 22, pdfW, pdfH1);
+        });
+      };
+
+      // Capture all sections first so we can paginate accurately with known totalPages
+      const capturedItems: { imgData: string; w: number; h: number }[] = [];
+      for (const sec of sectionsArray) {
+        const canvas = await capture(sec);
+        const imgData = canvas.toDataURL('image/jpeg', 0.9);
+        const imgProps = pdf.getImageProperties(imgData);
+
+        let w = MAX_W;
+        let h = (imgProps.height * w) / imgProps.width;
+        if (h > MAX_H) {
+          const factor = MAX_H / h;
+          h = MAX_H;
+          w *= factor;
         }
+        capturedItems.push({ imgData, w, h });
       }
+
+      // Group captured items onto pages
+      const pages: { items: { imgData: string; w: number; h: number; y: number }[] }[] = [];
+      let currentPageItems: { imgData: string; w: number; h: number; y: number }[] = [];
+      let cursorY = CONTENT_TOP;
+
+      for (const item of capturedItems) {
+        const gap = currentPageItems.length > 0 ? 6 : 0;
+        if (currentPageItems.length > 0 && cursorY + gap + item.h > BOTTOM_LIMIT) {
+          pages.push({ items: currentPageItems });
+          currentPageItems = [];
+          cursorY = CONTENT_TOP;
+        }
+        const yPos = currentPageItems.length > 0 ? cursorY + 6 : cursorY;
+        currentPageItems.push({ ...item, y: yPos });
+        cursorY = yPos + item.h;
+      }
+      if (currentPageItems.length > 0) {
+        pages.push({ items: currentPageItems });
+      }
+
+      // Render pages
+      const totalPages = pages.length;
+      pages.forEach((page, pIdx) => {
+        if (pIdx > 0) pdf.addPage('a4', 'l');
+        pdf.setFontSize(14);
+        pdf.setTextColor(30, 41, 59);
+        pdf.text(`PROJECT: ${projectName.toUpperCase()}`, MARGIN_X, 11);
+        pdf.setFontSize(9.5);
+        pdf.setTextColor(100, 116, 139);
+        pdf.text(
+          `Loading Deck Plan - Page ${pIdx + 1}/${totalPages} | Date: ${new Date().toLocaleDateString()}`,
+          MARGIN_X,
+          16
+        );
+
+        page.items.forEach((item) => {
+          const xPos = (PAGE_W - item.w) / 2;
+          pdf.addImage(item.imgData, 'JPEG', xPos, item.y, item.w, item.h);
+        });
+      });
+
       pdf.save(`${projectName.replace(/\s+/g, '_')}_LOAD_PLAN.pdf`);
     } catch (error: any) {
       console.error('PDF Export Error:', error);
@@ -764,9 +887,71 @@ Keep the technical terminology accurate but the explanation clear for field oper
              </div>
           </div>
 
+          {unplaceableItems.length > 0 && (
+            <div className="no-print bg-red-50 border-2 border-red-200 rounded-2xl p-5 shadow-sm">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-red-100 text-red-600 flex items-center justify-center shrink-0">
+                  <AlertTriangle size={20} />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <h4 className="text-sm font-black text-red-800 mb-2">
+                    {t[lang].unplaceableTitle} ({unplaceableItems.length})
+                  </h4>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {unplaceableItems.map(({ item, reason }) => {
+                      const reasonLabel =
+                        reason === 'width'
+                          ? t[lang].reasonWidth
+                          : reason === 'length'
+                          ? t[lang].reasonLength
+                          : t[lang].reasonWeight;
+                      return (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between gap-2 bg-white border border-red-200 rounded-lg px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-black text-slate-900 truncate">
+                              {item.type} {item.serialNumber ? `(${item.serialNumber})` : ''}
+                            </p>
+                            <p className="text-[11px] text-red-600 font-bold">
+                              {item.length}x{item.width}cm • {item.weight}kg — {reasonLabel}
+                            </p>
+                          </div>
+                          <button
+                            onClick={() => handleRemoveItem(item.id)}
+                            className="text-red-500 hover:text-white hover:bg-red-600 p-1.5 rounded-md transition-colors shrink-0"
+                            title={t[lang].delete}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {trailers.map((trailer, tIdx) => {
             const meta = trailerMetadata[trailer.id] || { license: '', driverName: '', driverPhone: '' };
             const updateMeta = (f: keyof typeof meta, v: string) => setTrailerMetadata(p => ({...p, [trailer.id]: {...meta, [f]: v}}));
+            const effectiveItems = trailer.items.map(it => {
+              const mPos = manualPositions[it.id];
+              return {
+                id: it.id,
+                x: mPos ? mPos.x : it.x,
+                y: mPos ? mPos.y : it.y,
+                width: it.width,
+                length: it.length,
+                weight: it.weight || 0
+              };
+            });
+            const weightMetrics = computeTrailerWeightMetrics(effectiveItems, trailer.width, trailer.length);
+            const hasWeightIssue =
+              weightMetrics.totalWeight > 0 &&
+              (weightMetrics.is6050Violated || weightMetrics.isTailHeavy || weightMetrics.isLateralOffCenter);
             return (
               <div key={trailer.id} data-trailer-id={trailer.id} className={`trailer-card bg-white rounded-2xl border transition-all overflow-hidden flex flex-col ${draggedItemId ? 'ring-2 ring-amber-500/10 border-amber-200 shadow-amber-900/5' : 'border-gray-200 shadow-xl'}`}>
                 <div className="px-8 py-5 border-b border-gray-100 flex items-center justify-between">
@@ -786,10 +971,40 @@ Keep the technical terminology accurate but the explanation clear for field oper
                            <div className="flex items-center gap-1"><span className="text-slate-400">{t[lang].driverLabel}</span> {meta.driverName || '-'}</div>
                            <div className="flex items-center gap-1"><span className="text-slate-400">{t[lang].phoneLabel}</span> {meta.driverPhone || '-'}</div>
                          </div>
-                         <div className="text-[10px] text-slate-500 font-bold flex flex-wrap gap-x-4 gap-y-1 items-center">
+                         <div className="text-[10px] text-slate-500 font-bold flex flex-wrap gap-x-3 gap-y-1.5 items-center">
                             <span className="flex items-center gap-1"><Box size={10} className="text-slate-400" /> {trailer.items.length} {t[lang].units}</span>
                             <span className="trailer-bed-size-badge text-slate-900 bg-slate-100 px-2.5 py-0.5 rounded border border-slate-200 font-black inline-block align-middle text-center">{trailer.width}x{trailer.length} cm {t[lang].bed}</span>
                             <span className="flex items-center gap-1"><Hash size={10} className="text-slate-400" /> {t[lang].payload}: {trailer.totalWeight} / {trailer.capacity} kg</span>
+                            {weightMetrics.totalWeight > 0 && (
+                              <>
+                                <span
+                                  className={`trailer-bed-size-badge px-2 py-0.5 rounded border font-black inline-block align-middle text-center ${
+                                    weightMetrics.is6050Violated
+                                      ? 'bg-red-50 text-red-700 border-red-300'
+                                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  }`}
+                                >
+                                  {t[lang].rule6050}: {weightMetrics.center50Pct.toFixed(0)}%
+                                  {weightMetrics.is6050Violated ? ` (${t[lang].rule6050Warn})` : ''}
+                                </span>
+                                <span
+                                  className={`trailer-bed-size-badge px-2 py-0.5 rounded border font-black inline-block align-middle text-center ${
+                                    weightMetrics.isTailHeavy || weightMetrics.isLateralOffCenter
+                                      ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                      : 'bg-slate-50 text-slate-700 border-slate-200'
+                                  }`}
+                                >
+                                  {t[lang].cogLabel}: {weightMetrics.cogYPct.toFixed(0)}%
+                                  {weightMetrics.isTailHeavy
+                                    ? ` (${t[lang].tailHeavyWarn})`
+                                    : weightMetrics.isLateralOffCenter
+                                    ? ` (${t[lang].lateralOffCenterWarn})`
+                                    : !hasWeightIssue
+                                    ? ` • ${t[lang].slbOk}`
+                                    : ''}
+                                </span>
+                              </>
+                            )}
                          </div>
                       </div>
                    </div>
@@ -824,38 +1039,102 @@ Keep the technical terminology accurate but the explanation clear for field oper
                     
                     <div className="trailer-bed shadow-2xl relative rounded bg-slate-900 border-4 border-slate-950 box-content" style={{width: `${trailer.length*0.8}px`, height: `${trailer.width*0.8}px`, overflow: allowOverhang ? 'visible' : 'hidden'}}>
                     <div className="absolute inset-0 opacity-5 pointer-events-none" style={{backgroundImage: 'linear-gradient(white 1px, transparent 1px), linear-gradient(90deg, white 1px, transparent 1px)', backgroundSize: '25px 25px'}}></div>
-                    {trailer.items.map((item, i) => {
+                    {trailer.items.map((item) => {
                       const mPos = manualPositions[item.id];
                       const dX = mPos ? mPos.x : item.x;
                       const dY = mPos ? mPos.y : item.y;
-                      const isB = item.type.toLowerCase().includes('basket');
+                      const isB = isBasketItem(item);
+                      const isLT = isLooseToolItem(item);
                       const isR = item.type.toLowerCase().includes('rack');
                       const isC = item.type.toLowerCase().includes('container') || item.type.toLowerCase().includes('ccu');
-                      
+
                       const onDeckLength = Math.max(0, trailer.length - dY);
                       const supportPct = Math.min(100, (onDeckLength / item.length) * 100);
                       const isOverhanging = dY + item.length > trailer.length;
                       const overhangDist = Math.max(0, (dY + item.length) - trailer.length);
-                      
+
+                      const isActiveCollision =
+                        dragCollisionAlert?.trailerId === trailer.id &&
+                        dragCollisionAlert?.activeId === item.id;
+                      const isSiblingCollision =
+                        dragCollisionAlert?.trailerId === trailer.id &&
+                        dragCollisionAlert?.collidingIds.includes(item.id);
+                      const hasCollisionHighlight = isActiveCollision || isSiblingCollision;
+
+                      const siblingItems = effectiveItems.filter(ei => ei.id !== item.id);
+
                       return (
                         <motion.div
-                          drag dragMomentum={false}
+                          drag
+                          dragMomentum={false}
                           dragConstraints={{
-                            left: -dY * 0.8, 
-                            top: -dX * 0.8, 
-                            right: (trailer.length + (allowOverhang ? Math.min(150, item.length * 0.3) : 0) - item.length - dY) * 0.8, 
+                            left: -dY * 0.8,
+                            top: -dX * 0.8,
+                            right: (trailer.length + (allowOverhang ? Math.min(MAX_OVERHANG_CM, item.length * 0.3) : 0) - item.length - dY) * 0.8,
                             bottom: (trailer.width - item.width - dX) * 0.8
                           }}
-                          onDragEnd={(_, inf) => setManualPositions(p => ({...p, [item.id]: {x: dX + (inf.offset.y/0.8), y: dY + (inf.offset.x/0.8)}}))}
-                          key={item.id}
-                          className={`cargo-card absolute border-2 overflow-visible flex flex-col items-center justify-center p-0.5 cursor-move transition-all active:scale-95 group/cargo
-                            ${isB ? 'bg-amber-400 border-amber-600 text-amber-900' : isR ? 'bg-orange-500 border-orange-700 text-white' : isC ? 'bg-blue-500 border-blue-700 text-white' : 'bg-slate-400 border-slate-500 text-slate-900'}`}
+                          onDrag={(_, inf) => {
+                            const nextX = dX + inf.offset.y / 0.8;
+                            const nextY = dY + inf.offset.x / 0.8;
+                            const col = checkCargoCollision(
+                              item.id,
+                              nextX,
+                              nextY,
+                              item.width,
+                              item.length,
+                              siblingItems,
+                              trailer.width,
+                              trailer.length,
+                              allowOverhang
+                            );
+                            if (col.collidingIds.length > 0 || col.outOfBounds || col.overhangViolation) {
+                              setDragCollisionAlert({
+                                trailerId: trailer.id,
+                                activeId: item.id,
+                                ...col
+                              });
+                            } else {
+                              setDragCollisionAlert(prev => (prev?.activeId === item.id ? null : prev));
+                            }
+                          }}
+                          onDragEnd={(_, inf) => {
+                            setDragCollisionAlert(null);
+                            const nextX = dX + inf.offset.y / 0.8;
+                            const nextY = dY + inf.offset.x / 0.8;
+                            const col = checkCargoCollision(
+                              item.id,
+                              nextX,
+                              nextY,
+                              item.width,
+                              item.length,
+                              siblingItems,
+                              trailer.width,
+                              trailer.length,
+                              allowOverhang
+                            );
+                            if (col.collidingIds.length > 0 || col.outOfBounds || col.overhangViolation) {
+                              setDragResetNonce(prev => ({ ...prev, [item.id]: (prev[item.id] || 0) + 1 }));
+                              showNotice(t[lang].dragCollisionWarn);
+                              return;
+                            }
+                            setManualPositions(p => ({ ...p, [item.id]: { x: nextX, y: nextY } }));
+                          }}
+                          key={`${item.id}-${dragResetNonce[item.id] || 0}`}
+                          className={`cargo-card absolute border-2 overflow-visible flex flex-col items-center justify-center p-0.5 cursor-move transition-colors active:scale-95 group/cargo
+                            ${hasCollisionHighlight ? '!border-red-600 ring-4 ring-red-500/75 z-50' : ''}
+                            ${isB ? 'bg-amber-400 border-amber-600 text-amber-900' : isLT ? 'bg-emerald-500 border-emerald-700 text-white' : isR ? 'bg-orange-500 border-orange-700 text-white' : isC ? 'bg-blue-500 border-blue-700 text-white' : 'bg-slate-400 border-slate-500 text-slate-900'}`}
                           style={{left: `${dY*0.8}px`, top: `${dX*0.8}px`, width: `${item.length*0.8}px`, height: `${item.width*0.8}px`}}
                         >
                           <div className="cargo-text-wrapper flex flex-col items-center justify-center w-full px-0.5 overflow-visible text-center pointer-events-none select-none">
                             <p className="text-[9px] sm:text-[11px] font-black uppercase break-words w-full text-center leading-normal mb-0.5" style={{wordBreak: 'break-all'}}>{item.type}</p>
                             <p className="text-[8px] sm:text-[9px] font-extrabold opacity-95 break-all w-full text-center leading-normal" style={{wordBreak: 'break-all'}}>{item.serialNumber}</p>
                           </div>
+
+                          {isActiveCollision && (
+                            <div className="no-print absolute -top-5 left-1/2 -translate-x-1/2 bg-red-600 text-white text-[9px] font-black px-2 py-0.5 rounded shadow-md whitespace-nowrap pointer-events-none z-50">
+                              {t[lang].dragGapAlert}
+                            </div>
+                          )}
                           
                           {isOverhanging && (
                             <div className="absolute -bottom-7 left-0 w-full flex flex-col items-center gap-0.5 pointer-events-none">
@@ -863,7 +1142,7 @@ Keep the technical terminology accurate but the explanation clear for field oper
                                 <span className={`overhang-badge text-[7px] font-black px-1.5 py-0.5 rounded shadow-sm whitespace-nowrap inline-block align-middle text-center ${supportPct < 70 ? 'bg-red-600 text-white animate-pulse' : 'bg-slate-800 text-white'}`}>
                                   {t[lang].support} {supportPct.toFixed(0)}%
                                 </span>
-                                <span className={`overhang-badge text-[7px] font-black px-1.5 py-0.5 rounded shadow-sm whitespace-nowrap border inline-block align-middle text-center ${overhangDist > 150 ? 'bg-red-600 text-white border-red-400 animate-pulse' : 'bg-amber-500 text-slate-900 border-amber-600'}`}>
+                                <span className={`overhang-badge text-[7px] font-black px-1.5 py-0.5 rounded shadow-sm whitespace-nowrap border inline-block align-middle text-center ${overhangDist > MAX_OVERHANG_CM ? 'bg-red-600 text-white border-red-400 animate-pulse' : 'bg-amber-500 text-slate-900 border-amber-600'}`}>
                                   {t[lang].overhangDist} {(overhangDist/100).toFixed(2)}m
                                 </span>
                               </div>
