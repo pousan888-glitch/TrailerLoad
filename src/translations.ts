@@ -69,7 +69,14 @@ export const translations = {
     maxOH: "Max OH 1.5M absolute. Support must be ≥ 70% of item length.",
     flagLights: "Flags/Lights required for any overhang > 1.2M.",
     safetyGap: "3-inch (7.6cm) safety gap required between all units for rigging.",
-    cranePath: "Ensure clear path for crane hooks and slings."
+    cranePath: "Ensure clear path for crane hooks and slings.",
+    alongsideBasket: "Loose Tool Beside Basket",
+    repackAll: "Re-pack",
+    repackTrailer: "Fill Space",
+    resetAuto: "Auto-Optimize",
+    repackedItemsMsg: "Filled space with {count} optimal item(s).",
+    repackedNoFitMsg: "No remaining items fit into this trailer's free space.",
+    resetAutoMsg: "Re-optimized all trailers for maximum efficiency."
   },
   th: {
     projectName: "โครงการ: ",
@@ -140,7 +147,14 @@ export const translations = {
     maxOH: "ส่วนยื่นสูงสุด 1.5 เมตร การรองรับต้อง ≥ 70% ของความยาวสินค้า",
     flagLights: "ต้องมีธง/ไฟสัญญาณสำหรับส่วนที่ยื่นเกิน 1.2 เมตร",
     safetyGap: "ต้องมีระยะห่าง 3 นิ้ว (7.6 ซม.) ระหว่างสินค้าเพื่อการยก",
-    cranePath: "ตรวจสอบให้แน่ใจว่าทางยกสำหรับตะขอเครนและสลิงว่าง"
+    cranePath: "ตรวจสอบให้แน่ใจว่าทางยกสำหรับตะขอเครนและสลิงว่าง",
+    alongsideBasket: "วางข้าง Basket",
+    repackAll: "รีแพ็คเติมพื้นที่",
+    repackTrailer: "ดึงเติมพื้นที่",
+    resetAuto: "จัดเรียงอัตโนมัติ",
+    repackedItemsMsg: "ดึงสินค้าที่วางได้พอดีมาเติมพื้นที่แล้ว {count} ชิ้น",
+    repackedNoFitMsg: "ไม่มีสินค้าจากคันถัดไปที่ขนาดพอดีกับพื้นที่ว่างนี้",
+    resetAutoMsg: "จัดเรียงสินค้าทุกคันใหม่เพื่อใช้พื้นที่คุ้มค่าที่สุดแล้ว"
   }
 };
 

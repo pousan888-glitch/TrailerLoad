@@ -21,12 +21,13 @@ import {
   Hash,
   Sparkles,
   Loader2,
-  Shield
+  Shield,
+  RefreshCw
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { GoogleGenAI } from "@google/genai";
 import { CargoItem, TrailerPlan } from './types';
-import { packCargo } from './utils/packing';
+import { packCargo, repackTrailerSpace, fillAllTrailerGaps } from './utils/packing';
 import { translations, Language } from './translations';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
@@ -40,11 +41,21 @@ export default function App() {
   const [pasteValue, setPasteValue] = useState('');
   const [showPasteModal, setShowPasteModal] = useState(false);
   const [allowOverhang, setAllowOverhang] = useState(true);
+  const [allowLooseToolAlongsideBasket, setAllowLooseToolAlongsideBasket] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [manualPositions, setManualPositions] = useState<Record<string, { x: number, y: number }>>({});
+  const [movedOutFrom, setMovedOutFrom] = useState<Record<string, number[]>>({});
+  const [repackNotice, setRepackNotice] = useState<string | null>(null);
   const [draggedItemId, setDraggedItemId] = useState<string | null>(null);
   const [lang, setLang] = useState<Language>('th');
   const t = translations;
+
+  const showNotice = (msg: string) => {
+    setRepackNotice(msg);
+    setTimeout(() => {
+      setRepackNotice(prev => (prev === msg ? null : prev));
+    }, 3200);
+  };
 
   const handleSidebarItemDragEnd = (itemId: string, event: any, info: any) => {
     setDraggedItemId(null);
@@ -59,10 +70,26 @@ export default function App() {
       const trailerId = trailerCard.getAttribute('data-trailer-id');
       if (trailerId) {
         const trailerIndex = trailers.findIndex(t => t.id === trailerId);
+        const currentIdx = trailers.findIndex(t => t.items.some(i => i.id === itemId));
         if (trailerIndex !== -1) {
-          setCargo(prev => prev.map(item => 
-            item.id === itemId ? { ...item, manualTrailerIndex: trailerIndex } : item
-          ));
+          if (currentIdx !== -1 && currentIdx !== trailerIndex) {
+            setMovedOutFrom(prev => {
+              const existing = (prev[itemId] || []).filter(idx => idx !== trailerIndex);
+              if (!existing.includes(currentIdx)) existing.push(currentIdx);
+              return { ...prev, [itemId]: existing };
+            });
+          }
+          const currentTrailerMap = new Map<string, number>();
+          trailers.forEach((t, idx) => {
+            t.items.forEach(tItem => currentTrailerMap.set(tItem.id, idx));
+          });
+          setCargo(prev => prev.map(item => {
+            if (item.id === itemId) {
+              return { ...item, manualTrailerIndex: trailerIndex };
+            }
+            const assignedIdx = item.manualTrailerIndex ?? currentTrailerMap.get(item.id);
+            return assignedIdx !== undefined ? { ...item, manualTrailerIndex: assignedIdx } : item;
+          }));
           // Reset position for the newly moved item
           setManualPositions(pos => {
             const newPos = { ...pos };
@@ -91,8 +118,8 @@ export default function App() {
   });
 
   const trailers = useMemo(() => {
-    return packCargo(cargo, trailerWidth, trailerLength, allowOverhang, trailerCapacity);
-  }, [cargo, trailerWidth, trailerLength, allowOverhang, trailerCapacity]);
+    return packCargo(cargo, trailerWidth, trailerLength, allowOverhang, trailerCapacity, allowLooseToolAlongsideBasket);
+  }, [cargo, trailerWidth, trailerLength, allowOverhang, trailerCapacity, allowLooseToolAlongsideBasket]);
 
   const handleAddItem = () => {
     if (newItem.type && newItem.length && newItem.width) {
@@ -110,36 +137,113 @@ export default function App() {
   };
 
   const handleMoveItemToTrailer = (itemId: string, direction: 'prev' | 'next') => {
-    setCargo(prev => {
-      const item = prev.find(i => i.id === itemId);
-      if (!item) return prev;
+    const item = cargo.find(i => i.id === itemId);
+    if (!item) return;
 
-      // Find current trailer index
-      let currentIdx = item.manualTrailerIndex;
-      if (currentIdx === undefined) {
-        currentIdx = trailers.findIndex(t => t.items.some(i => i.id === itemId));
-      }
+    let currentIdx = item.manualTrailerIndex;
+    if (currentIdx === undefined) {
+      currentIdx = trailers.findIndex(t => t.items.some(i => i.id === itemId));
+    }
 
-      if (currentIdx === -1) return prev;
+    if (currentIdx === -1) return;
 
-      let nextIdx = direction === 'next' ? currentIdx + 1 : currentIdx - 1;
-      if (nextIdx < 0) nextIdx = 0;
+    let nextIdx = direction === 'next' ? currentIdx + 1 : currentIdx - 1;
+    if (nextIdx < 0) nextIdx = 0;
 
-      // Reset manual position if moving to a different trailer
-      setManualPositions(pos => {
-        const newPos = { ...pos };
-        delete newPos[itemId];
-        return newPos;
+    if (nextIdx !== currentIdx) {
+      setMovedOutFrom(prev => {
+        const existing = (prev[itemId] || []).filter(idx => idx !== nextIdx);
+        if (!existing.includes(currentIdx)) existing.push(currentIdx);
+        return { ...prev, [itemId]: existing };
       });
+    }
 
-      return prev.map(i => i.id === itemId ? { ...i, manualTrailerIndex: nextIdx } : i);
+    setManualPositions(pos => {
+      const newPos = { ...pos };
+      delete newPos[itemId];
+      return newPos;
     });
+
+    const currentTrailerMap = new Map<string, number>();
+    trailers.forEach((t, idx) => {
+      t.items.forEach(tItem => currentTrailerMap.set(tItem.id, idx));
+    });
+
+    setCargo(prev => prev.map(i => {
+      if (i.id === itemId) {
+        return { ...i, manualTrailerIndex: nextIdx };
+      }
+      const assignedIdx = i.manualTrailerIndex ?? currentTrailerMap.get(i.id);
+      return assignedIdx !== undefined ? { ...i, manualTrailerIndex: assignedIdx } : i;
+    }));
   };
+
+  const handleRepackTrailer = (trailerIndex: number) => {
+    const { updatedCargo, movedCount, pulledItemIds } = repackTrailerSpace(
+      cargo,
+      trailerIndex,
+      trailerWidth,
+      trailerLength,
+      allowOverhang,
+      trailerCapacity,
+      allowLooseToolAlongsideBasket,
+      movedOutFrom
+    );
+
+    if (movedCount > 0) {
+      setCargo(updatedCargo);
+      setManualPositions(prev => {
+        const next = { ...prev };
+        pulledItemIds.forEach(id => delete next[id]);
+        return next;
+      });
+      showNotice(t[lang].repackedItemsMsg.replace('{count}', String(movedCount)));
+    } else {
+      showNotice(t[lang].repackedNoFitMsg);
+    }
+  };
+
+  const handleRepackAll = () => {
+    const { updatedCargo, movedCount, pulledItemIds } = fillAllTrailerGaps(
+      cargo,
+      trailerWidth,
+      trailerLength,
+      allowOverhang,
+      trailerCapacity,
+      allowLooseToolAlongsideBasket,
+      movedOutFrom
+    );
+
+    if (movedCount > 0) {
+      setCargo(updatedCargo);
+      setManualPositions(prev => {
+        const next = { ...prev };
+        pulledItemIds.forEach(id => delete next[id]);
+        return next;
+      });
+      showNotice(t[lang].repackedItemsMsg.replace('{count}', String(movedCount)));
+    } else {
+      showNotice(t[lang].repackedNoFitMsg);
+    }
+  };
+
+  const handleResetAutoOptimize = () => {
+    setCargo(prev => prev.map(({ manualTrailerIndex, ...rest }) => rest));
+    setManualPositions({});
+    setMovedOutFrom({});
+    showNotice(t[lang].resetAutoMsg);
+  };
+
+  const hasManualOverrides = useMemo(
+    () => cargo.some(c => c.manualTrailerIndex !== undefined) || Object.keys(manualPositions).length > 0,
+    [cargo, manualPositions]
+  );
 
   const handleClearAll = () => {
     if (window.confirm(t[lang].confirmClear)) {
       setCargo([]);
       setManualPositions({});
+      setMovedOutFrom({});
     }
   };
 
@@ -148,10 +252,14 @@ export default function App() {
     const newItems: CargoItem[] = [];
     
     lines.forEach(line => {
+      // Pre-process line to clean up thousand separator commas in numbers (e.g., 1,230 -> 1230)
+      // This ensures that they are not treated as CSV delimiters and are parsed correctly as numeric dimensions.
+      const cleanedLine = line.replace(/(\d),(\d{3}(?!\d))/g, '$1$2');
+
       // Try tab first, then comma, then semicolon
-      let parts = line.split('\t');
-      if (parts.length < 3) parts = line.split(',');
-      if (parts.length < 3) parts = line.split(';');
+      let parts = cleanedLine.split('\t');
+      if (parts.length < 3) parts = cleanedLine.split(',');
+      if (parts.length < 3) parts = cleanedLine.split(';');
 
       if (parts.length >= 3) {
         // Some users might have headers, we skip if it's not numbers
@@ -300,6 +408,66 @@ Keep the technical terminology accurate but the explanation clear for field oper
             allowTaint: true,
             backgroundColor: '#FFFFFF',
             onclone: (clonedDoc) => {
+              // Reset any Framer Motion transforms on cargo cards in the PDF capture to prevent alignment shifting
+              const cargoCards = clonedDoc.querySelectorAll('.cargo-card');
+              cargoCards.forEach((card) => {
+                const c = card as HTMLElement;
+                c.style.transform = 'none';
+                c.style.webkitTransform = 'none';
+              });
+
+              // Style size badges robustly for html2canvas to ensure vertical and horizontal centering
+              const sizeBadges = clonedDoc.querySelectorAll('.trailer-bed-size-badge');
+              sizeBadges.forEach((b) => {
+                const badge = b as HTMLElement;
+                badge.style.display = 'inline-block';
+                badge.style.lineHeight = '1.2';
+                badge.style.paddingTop = '4px';
+                badge.style.paddingBottom = '4px';
+                badge.style.paddingLeft = '8px';
+                badge.style.paddingRight = '8px';
+                badge.style.verticalAlign = 'middle';
+                badge.style.textAlign = 'center';
+              });
+
+              // Style overhang badges and their parent containers robustly for html2canvas.
+              // We convert flex containers to block layout with text-align: center to bypass html2canvas flex centering bugs.
+              const overhangBadges = clonedDoc.querySelectorAll('.overhang-badge');
+              overhangBadges.forEach((b) => {
+                const badge = b as HTMLElement;
+                badge.style.display = 'inline-block';
+                badge.style.verticalAlign = 'middle';
+                badge.style.textAlign = 'center';
+                badge.style.lineHeight = '1.2';
+                badge.style.paddingTop = '4px';
+                badge.style.paddingBottom = '4px';
+                badge.style.paddingLeft = '8px';
+                badge.style.paddingRight = '8px';
+                badge.style.margin = '0 3px';
+                badge.style.float = 'none';
+                badge.style.boxSizing = 'border-box';
+                
+                // Process the parent container (which originally has 'flex gap-1 items-center justify-center')
+                const parent = badge.parentElement;
+                if (parent) {
+                  parent.style.display = 'block';
+                  parent.style.textAlign = 'center';
+                  parent.style.width = '100%';
+                  parent.style.margin = '0 auto';
+                  parent.style.whiteSpace = 'nowrap';
+                  
+                  // Process the grandparent (which has 'absolute -bottom-7 left-0 w-full flex flex-col items-center gap-0.5')
+                  const grandparent = parent.parentElement;
+                  if (grandparent) {
+                    grandparent.style.display = 'block';
+                    grandparent.style.textAlign = 'center';
+                    grandparent.style.width = '100%';
+                    grandparent.style.left = '0';
+                    grandparent.style.right = '0';
+                  }
+                }
+              });
+
               // Explicitly fix cargo card text overflows in HTML2Canvas to prevent clipping
               const wrappers = clonedDoc.querySelectorAll('.cargo-text-wrapper');
               wrappers.forEach((wr) => {
@@ -544,12 +712,37 @@ Keep the technical terminology accurate but the explanation clear for field oper
                      <span className="text-[8px] text-gray-400 font-bold uppercase">{t[lang].overhang}</span>
                      <span className={`text-[10px] font-black ${allowOverhang ? 'text-amber-600' : 'text-gray-400'}`}>{allowOverhang ? '1.5M / 70% / 3" GAP' : 'OFF'}</span>
                    </button>
+                   <div className="w-px h-6 bg-gray-100 mx-1"></div>
+                   <button 
+                     onClick={() => setAllowLooseToolAlongsideBasket(!allowLooseToolAlongsideBasket)}
+                     className={`flex flex-col items-center px-2 py-1 rounded transition-colors ${allowLooseToolAlongsideBasket ? 'bg-blue-50' : 'bg-gray-50'}`}
+                   >
+                     <span className="text-[8px] text-gray-400 font-bold uppercase">{t[lang].alongsideBasket}</span>
+                     <span className={`text-[10px] font-black ${allowLooseToolAlongsideBasket ? 'text-blue-600' : 'text-gray-400'}`}>{allowLooseToolAlongsideBasket ? 'ON' : 'OFF'}</span>
+                   </button>
                 </div>
               </h2>
            </div>
-           <div className="flex gap-3 no-print">
-              <button onClick={handlePrint} className="bg-white border border-gray-200 px-6 py-2.5 rounded-lg text-sm font-bold flex items-center gap-2 hover:bg-gray-50"><Printer size={16} /> {t[lang].print}</button>
-              <button disabled={isExporting} onClick={handleDownloadPDF} className="bg-blue-600 text-white px-6 py-2.5 rounded-lg text-sm font-bold flex items-center gap-2 hover:bg-blue-700 disabled:opacity-50">
+           <div className="flex gap-2.5 no-print items-center">
+              {trailers.length > 1 && (
+                <button
+                  onClick={handleRepackAll}
+                  className="bg-amber-500 hover:bg-amber-400 text-slate-900 px-4 py-2.5 rounded-lg text-sm font-black flex items-center gap-2 shadow-sm transition-all"
+                >
+                  <RefreshCw size={15} /> {t[lang].repackAll}
+                </button>
+              )}
+              {hasManualOverrides && (
+                <button
+                  onClick={handleResetAutoOptimize}
+                  title={t[lang].resetAuto}
+                  className="bg-white border border-gray-200 hover:border-amber-400 hover:bg-amber-50 text-slate-700 px-3.5 py-2.5 rounded-lg text-sm font-bold flex items-center gap-1.5 transition-all"
+                >
+                  <RotateCcw size={15} /> {t[lang].resetAuto}
+                </button>
+              )}
+              <button onClick={handlePrint} className="bg-white border border-gray-200 px-5 py-2.5 rounded-lg text-sm font-bold flex items-center gap-2 hover:bg-gray-50"><Printer size={16} /> {t[lang].print}</button>
+              <button disabled={isExporting} onClick={handleDownloadPDF} className="bg-blue-600 text-white px-5 py-2.5 rounded-lg text-sm font-bold flex items-center gap-2 hover:bg-blue-700 disabled:opacity-50">
                 {isExporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />} {t[lang].pdf}
               </button>
            </div>
@@ -595,21 +788,31 @@ Keep the technical terminology accurate but the explanation clear for field oper
                          </div>
                          <div className="text-[10px] text-slate-500 font-bold flex flex-wrap gap-x-4 gap-y-1 items-center">
                             <span className="flex items-center gap-1"><Box size={10} className="text-slate-400" /> {trailer.items.length} {t[lang].units}</span>
-                            <span className="text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 font-black">{trailer.width}x{trailer.length} cm {t[lang].bed}</span>
+                            <span className="trailer-bed-size-badge text-slate-900 bg-slate-100 px-2.5 py-0.5 rounded border border-slate-200 font-black inline-block align-middle text-center">{trailer.width}x{trailer.length} cm {t[lang].bed}</span>
                             <span className="flex items-center gap-1"><Hash size={10} className="text-slate-400" /> {t[lang].payload}: {trailer.totalWeight} / {trailer.capacity} kg</span>
                          </div>
                       </div>
                    </div>
-                   <div className="text-right">
-                      <p className="text-[10px] text-gray-400 font-bold uppercase">Efficiency: <span className="text-blue-600">{trailer.fillPercentage.toFixed(1)}%</span></p>
-                      <div className="w-32 h-2 bg-gray-100 rounded-full mt-1 overflow-hidden"><div className="h-full bg-blue-500" style={{width:`${trailer.fillPercentage}%`}}/></div>
+                   <div className="flex items-center gap-4">
+                      {tIdx < trailers.length - 1 && (
+                        <button
+                          onClick={() => handleRepackTrailer(tIdx)}
+                          className="no-print bg-amber-50 hover:bg-amber-500 text-amber-700 hover:text-slate-900 border border-amber-200 px-3 py-1.5 rounded-lg text-[11px] font-black flex items-center gap-1.5 transition-all shadow-xs"
+                        >
+                          <RefreshCw size={12} /> {t[lang].repackTrailer}
+                        </button>
+                      )}
+                      <div className="text-right">
+                         <p className="text-[10px] text-gray-400 font-bold uppercase">Efficiency: <span className="text-blue-600">{trailer.fillPercentage.toFixed(1)}%</span></p>
+                         <div className="w-32 h-2 bg-gray-100 rounded-full mt-1 overflow-hidden"><div className="h-full bg-blue-500" style={{width:`${trailer.fillPercentage}%`}}/></div>
+                      </div>
                    </div>
                 </div>
 
                 <div className="p-8 flex items-center justify-center bg-slate-900/5 relative group overflow-x-auto min-h-[400px]">
-                  <div className="trailer-bed shadow-2xl relative rounded bg-slate-900 border-4 border-slate-950" style={{width: `${trailer.length*0.8}px`, height: `${trailer.width*0.8}px`, overflow: allowOverhang ? 'visible' : 'hidden'}}>
-                    {/* Ruler / Meter Markers */}
-                    <div className="absolute -top-7 left-0 flex w-full no-print">
+                  <div className="relative" style={{width: `${trailer.length*0.8}px`}}>
+                    {/* Ruler / Meter Markers - Moved outside of trailer-bed to prevent clipping when allowOverhang is false */}
+                    <div className="absolute -top-7 left-0 flex w-full">
                       {Array.from({ length: Math.floor(trailer.length / 100) + 1 }).map((_, idx) => (
                         <div key={idx} className="absolute flex flex-col items-center" style={{ left: `${idx * 100 * 0.8}px` }}>
                           <span className="text-[9px] font-black text-slate-500 leading-none mb-1">{idx}M</span>
@@ -618,6 +821,8 @@ Keep the technical terminology accurate but the explanation clear for field oper
                         </div>
                       ))}
                     </div>
+                    
+                    <div className="trailer-bed shadow-2xl relative rounded bg-slate-900 border-4 border-slate-950 box-content" style={{width: `${trailer.length*0.8}px`, height: `${trailer.width*0.8}px`, overflow: allowOverhang ? 'visible' : 'hidden'}}>
                     <div className="absolute inset-0 opacity-5 pointer-events-none" style={{backgroundImage: 'linear-gradient(white 1px, transparent 1px), linear-gradient(90deg, white 1px, transparent 1px)', backgroundSize: '25px 25px'}}></div>
                     {trailer.items.map((item, i) => {
                       const mPos = manualPositions[item.id];
@@ -655,10 +860,10 @@ Keep the technical terminology accurate but the explanation clear for field oper
                           {isOverhanging && (
                             <div className="absolute -bottom-7 left-0 w-full flex flex-col items-center gap-0.5 pointer-events-none">
                               <div className="flex gap-1 items-center justify-center">
-                                <span className={`text-[7px] font-black px-1 py-0.5 rounded shadow-sm whitespace-nowrap ${supportPct < 70 ? 'bg-red-600 text-white animate-pulse' : 'bg-slate-800 text-white'}`}>
+                                <span className={`overhang-badge text-[7px] font-black px-1.5 py-0.5 rounded shadow-sm whitespace-nowrap inline-block align-middle text-center ${supportPct < 70 ? 'bg-red-600 text-white animate-pulse' : 'bg-slate-800 text-white'}`}>
                                   {t[lang].support} {supportPct.toFixed(0)}%
                                 </span>
-                                <span className={`text-[7px] font-black px-1 py-0.5 rounded shadow-sm whitespace-nowrap border ${overhangDist > 150 ? 'bg-red-600 text-white border-red-400 animate-pulse' : 'bg-amber-500 text-slate-900 border-amber-600'}`}>
+                                <span className={`overhang-badge text-[7px] font-black px-1.5 py-0.5 rounded shadow-sm whitespace-nowrap border inline-block align-middle text-center ${overhangDist > 150 ? 'bg-red-600 text-white border-red-400 animate-pulse' : 'bg-amber-500 text-slate-900 border-amber-600'}`}>
                                   {t[lang].overhangDist} {(overhangDist/100).toFixed(2)}m
                                 </span>
                               </div>
@@ -693,8 +898,9 @@ Keep the technical terminology accurate but the explanation clear for field oper
                     })}
                   </div>
                 </div>
+              </div>
 
-                <div className="px-8 py-4 bg-gray-50/50 border-t border-gray-100 text-[10px]">
+              <div className="px-8 py-4 bg-gray-50/50 border-t border-gray-100 text-[10px]">
                   <table className="w-full text-left">
                     <thead className="text-gray-400 uppercase font-black"><tr className="border-b border-gray-200"><th>{t[lang].series}</th><th>{t[lang].type}</th><th className="text-right">{t[lang].dim}</th><th className="text-right">{t[lang].weight}</th><th className="text-right no-print">{t[lang].action}</th></tr></thead>
                     <tbody>
@@ -790,6 +996,19 @@ Keep the technical terminology accurate but the explanation clear for field oper
               </div>
             </motion.div>
           </div>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {repackNotice && (
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 16 }}
+            className="fixed bottom-6 right-6 z-[110] bg-slate-900 text-white px-5 py-3 rounded-xl shadow-2xl border border-amber-500/40 flex items-center gap-3 text-xs font-bold no-print"
+          >
+            <RefreshCw size={14} className="text-amber-400" />
+            <span>{repackNotice}</span>
+          </motion.div>
         )}
       </AnimatePresence>
     </div>
