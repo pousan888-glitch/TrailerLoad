@@ -705,21 +705,57 @@ export default function App() {
     srcW: number,
     srcH: number
   ): { dataUrl: string; base64: string; mimeType: string } => {
-    const MAX_DIM = 2048;
-    const scale = Math.min(1, MAX_DIM / Math.max(srcW, srcH, 1));
-    const targetW = Math.max(1, Math.round(srcW * scale));
-    const targetH = Math.max(1, Math.round(srcH * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('Failed to initialize image canvas.');
+    const attemptEncode = (maxDim: number, quality: number) => {
+      const scale = Math.min(1, maxDim / Math.max(srcW, srcH, 1));
+      const targetW = Math.max(1, Math.round(srcW * scale));
+      const targetH = Math.max(1, Math.round(srcH * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Failed to initialize image canvas.');
+      }
+      ctx.drawImage(source, 0, 0, targetW, targetH);
+      const dataUrl = canvas.toDataURL('image/jpeg', quality);
+      const base64 = dataUrl.split(',')[1] || '';
+      return { dataUrl, base64, mimeType: 'image/jpeg' };
+    };
+
+    const MAX_VERCEL_SAFE_BASE64 = 3_400_000;
+    let result = attemptEncode(2048, 0.88);
+    if (result.base64.length > MAX_VERCEL_SAFE_BASE64) {
+      result = attemptEncode(1800, 0.8);
     }
-    ctx.drawImage(source, 0, 0, targetW, targetH);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
-    const base64 = dataUrl.split(',')[1] || '';
-    return { dataUrl, base64, mimeType: 'image/jpeg' };
+    if (result.base64.length > MAX_VERCEL_SAFE_BASE64) {
+      result = attemptEncode(1500, 0.72);
+    }
+    return result;
+  };
+
+  const safeParseApiJson = async (response: Response) => {
+    const rawText = await response.text();
+    try {
+      return rawText ? JSON.parse(rawText) : {};
+    } catch {
+      if (response.status === 404) {
+        throw new Error(
+          lang === 'th'
+            ? 'ไม่พบ API endpoint บนเซิร์ฟเวอร์ (/api/extract-ccu) กรุณาตรวจสอบการ deploy ไฟล์ในโฟลเดอร์ /api บน Vercel'
+            : 'Server API endpoint not found (404). Please verify /api functions are deployed.'
+        );
+      }
+      if (response.status === 413) {
+        throw new Error(
+          lang === 'th'
+            ? 'ขนาดรูปภาพใหญ่เกินขีดจำกัดของเซิร์ฟเวอร์ กรุณาลองถ่ายใกล้ขึ้นหรือเลือกภาพขนาดเล็กลง'
+            : 'Image payload exceeds server limit (413). Please try a smaller photo.'
+        );
+      }
+      throw new Error(
+        rawText?.slice(0, 180) || `Server returned status ${response.status}`
+      );
+    }
   };
 
   const analyzePhotoForCcu = async (dataUrl: string, base64: string, mimeType: string) => {
@@ -740,7 +776,7 @@ export default function App() {
         })
       });
 
-      const payload = await response.json();
+      const payload = await safeParseApiJson(response);
       if (!response.ok) {
         throw new Error(payload?.error || 'Failed to analyze CCU photo.');
       }
@@ -908,7 +944,7 @@ export default function App() {
         })
       });
 
-      const data = await response.json();
+      const data = await safeParseApiJson(response);
       if (!response.ok) {
         throw new Error(data?.error || 'Failed to generate AI insights.');
       }
