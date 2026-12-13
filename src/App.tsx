@@ -27,10 +27,13 @@ import {
   Menu,
   X,
   ZoomIn,
-  Minimize2
+  Minimize2,
+  Camera,
+  Upload,
+  CheckCircle2,
+  Plus
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { GoogleGenAI } from "@google/genai";
 import { CargoItem, TrailerPlan } from './types';
 import {
   packCargo,
@@ -41,11 +44,17 @@ import {
   checkCargoCollision,
   isBasketItem,
   isLooseToolItem,
+  isToteTankItem,
   MAX_OVERHANG_CM
 } from './utils/packing';
 import { translations, Language } from './translations';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
+
+const isLoadoutOrBackloadTitle = (title: string | null | undefined): boolean => {
+  if (!title) return false;
+  return /(load\s*-?\s*out|back\s*-?\s*load|ย้าย)/i.test(title);
+};
 
 export default function App() {
   const [projectName, setProjectName] = useState('DECK_LOAD_PLAN');
@@ -54,9 +63,22 @@ export default function App() {
   const [trailerLength, setTrailerLength] = useState(1200);
   const [trailerCapacity, setTrailerCapacity] = useState(25000);
   const [pasteValue, setPasteValue] = useState('');
+  const [pasteDocumentTitle, setPasteDocumentTitle] = useState<string | null>(null);
+  const [pasteRows, setPasteRows] = useState<Array<{
+    id: string;
+    type: string;
+    serialNumber: string;
+    segment?: string;
+    rig?: string;
+    length: number;
+    width: number;
+    height?: number;
+    weight: number;
+  }>>([]);
   const [showPasteModal, setShowPasteModal] = useState(false);
   const [allowOverhang, setAllowOverhang] = useState(true);
   const [allowLooseToolAlongsideBasket, setAllowLooseToolAlongsideBasket] = useState(false);
+  const [maxToteTanksPerTrailer, setMaxToteTanksPerTrailer] = useState<number>(8);
   const [isExporting, setIsExporting] = useState(false);
   const [manualPositions, setManualPositions] = useState<Record<string, { x: number, y: number }>>({});
   const [movedOutFrom, setMovedOutFrom] = useState<Record<string, number[]>>({});
@@ -69,12 +91,68 @@ export default function App() {
     outOfBounds: boolean;
     overhangViolation: boolean;
   } | null>(null);
-  const [dragResetNonce, setDragResetNonce] = useState<Record<string, number>>({});
+  const [activeDeckDragPos, setActiveDeckDragPos] = useState<{
+    id: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const deckDragCleanupRef = useRef<(() => void) | null>(null);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
   const [isMobileZoomed, setIsMobileZoomed] = useState(false);
   const [viewportWidth, setViewportWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1280));
+  const [showPhotoModal, setShowPhotoModal] = useState(false);
+  const [isScanningPhoto, setIsScanningPhoto] = useState(false);
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [isLiveCameraActive, setIsLiveCameraActive] = useState(false);
+  const [scanDocumentTitle, setScanDocumentTitle] = useState<string | null>(null);
+  const [scannedItems, setScannedItems] = useState<Array<{
+    id: string;
+    type: string;
+    serialNumber: string;
+    segment?: string;
+    rig?: string;
+    length: number;
+    width: number;
+    height?: number;
+    weight: number;
+    confidence: 'high' | 'medium' | 'low';
+    notes: string;
+  }>>([]);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const cameraCaptureInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryUploadInputRef = useRef<HTMLInputElement | null>(null);
   const [lang, setLang] = useState<Language>('th');
   const t = translations;
+
+  const stopLiveCamera = () => {
+    if (cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach(track => track.stop());
+      cameraStreamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setIsLiveCameraActive(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (cameraStreamRef.current) {
+        cameraStreamRef.current.getTracks().forEach(track => track.stop());
+      }
+      deckDragCleanupRef.current?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isLiveCameraActive && videoRef.current && cameraStreamRef.current) {
+      videoRef.current.srcObject = cameraStreamRef.current;
+      videoRef.current.play().catch(() => {});
+    }
+  }, [isLiveCameraActive]);
 
   useEffect(() => {
     const handleResize = () => {
@@ -169,8 +247,8 @@ export default function App() {
   }, [cargo, trailerWidth, trailerLength, allowOverhang, trailerCapacity]);
 
   const trailers = useMemo(() => {
-    return packCargo(cargo, trailerWidth, trailerLength, allowOverhang, trailerCapacity, allowLooseToolAlongsideBasket);
-  }, [cargo, trailerWidth, trailerLength, allowOverhang, trailerCapacity, allowLooseToolAlongsideBasket]);
+    return packCargo(cargo, trailerWidth, trailerLength, allowOverhang, trailerCapacity, allowLooseToolAlongsideBasket, maxToteTanksPerTrailer);
+  }, [cargo, trailerWidth, trailerLength, allowOverhang, trailerCapacity, allowLooseToolAlongsideBasket, maxToteTanksPerTrailer]);
 
   const handleAddItem = () => {
     if (newItem.type && newItem.length && newItem.width) {
@@ -238,7 +316,8 @@ export default function App() {
       allowOverhang,
       trailerCapacity,
       allowLooseToolAlongsideBasket,
-      movedOutFrom
+      movedOutFrom,
+      maxToteTanksPerTrailer
     );
 
     if (movedCount > 0) {
@@ -262,7 +341,8 @@ export default function App() {
       allowOverhang,
       trailerCapacity,
       allowLooseToolAlongsideBasket,
-      movedOutFrom
+      movedOutFrom,
+      maxToteTanksPerTrailer
     );
 
     if (movedCount > 0) {
@@ -298,110 +378,541 @@ export default function App() {
     }
   };
 
-  const handlePasteData = () => {
-    const lines = pasteValue.split('\n').map(l => l.trim()).filter(l => l);
-    const newItems: CargoItem[] = [];
-    
-    lines.forEach(line => {
-      // Pre-process line to clean up thousand separator commas in numbers (e.g., 1,230 -> 1230)
-      // This ensures that they are not treated as CSV delimiters and are parsed correctly as numeric dimensions.
-      const cleanedLine = line.replace(/(\d),(\d{3}(?!\d))/g, '$1$2');
+  const handlePasteTextChange = (text: string) => {
+    setPasteValue(text);
+    const lines = text.split(/\r?\n/).map(l => l.trimEnd()).filter(l => l.trim().length > 0);
+    if (lines.length === 0) {
+      setPasteRows([]);
+      setPasteDocumentTitle(null);
+      return;
+    }
 
-      // Try tab first, then comma, then semicolon
-      let parts = cleanedLine.split('\t');
-      if (parts.length < 3) parts = cleanedLine.split(',');
-      if (parts.length < 3) parts = cleanedLine.split(';');
+    const splitCols = (line: string): string[] => {
+      const cleaned = line.replace(/(\d),(\d{3}(?!\d))/g, '$1$2');
+      if (cleaned.includes('\t')) return cleaned.split('\t').map(c => c.trim());
+      if (cleaned.includes(',')) return cleaned.split(',').map(c => c.trim());
+      if (cleaned.includes(';')) return cleaned.split(';').map(c => c.trim());
+      return cleaned.split(/\s{2,}/).map(c => c.trim());
+    };
 
-      if (parts.length >= 3) {
-        // Some users might have headers, we skip if it's not numbers
-        const potentialL = parseFloat(parts[2]?.replace(/[^\d.]/g, ''));
-        const potentialW = parseFloat(parts[3]?.replace(/[^\d.]/g, ''));
-        
-        if (!isNaN(potentialL) && !isNaN(potentialW)) {
-          newItems.push({
-            id: crypto.randomUUID?.() || Math.random().toString(36).substring(2, 11),
-            type: (parts[0] || 'Item').trim(),
-            serialNumber: (parts[1] || '-').trim(),
-            segment: '-',
-            rig: '-',
-            length: potentialL,
-            width: potentialW,
-            weight: parseFloat(parts[4]?.replace(/[^\d.]/g, '')) || 0
-          });
+    const isNumericCell = (val: string): boolean => /^\d+(?:\.\d+)?$/.test(val.replace(/,/g, '').trim());
+    const parseDimTriple = (val: string): number[] | null => {
+      const m = val.trim().match(/^(\d+(?:\.\d+)?)\s*[xX×*]\s*(\d+(?:\.\d+)?)(?:\s*[xX×*]\s*(\d+(?:\.\d+)?))?$/);
+      if (!m) return null;
+      return [parseFloat(m[1]), parseFloat(m[2]), ...(m[3] ? [parseFloat(m[3])] : [])].filter(n => !isNaN(n));
+    };
+
+    let hasWeightHeader = false;
+    let hasDimHeader = false;
+    let detectedTitle: string | null = null;
+    const dataLines: string[] = [];
+
+    for (const line of lines) {
+      const cols = splitCols(line);
+      const nonEmptyCols = cols.filter(Boolean);
+      const joinedClean = nonEmptyCols.join(' ').trim();
+      const joinedLower = joinedClean.toLowerCase();
+
+      // Detect Loadout / Backload document banner lines (e.g. "Load out list to HD-139 (14 Nov 26)", "Backload ...")
+      const hasDimNumbersAtEnd = cols.filter(c => isNumericCell(c)).length >= 2 && nonEmptyCols.length >= 4;
+      if (
+        !detectedTitle &&
+        isLoadoutOrBackloadTitle(joinedClean) &&
+        !hasDimNumbersAtEnd &&
+        !joinedLower.includes('serial number')
+      ) {
+        detectedTitle = joinedClean;
+        continue;
+      }
+
+      // Skip Excel header rows
+      if (
+        (joinedLower.includes('ccu type') || (joinedLower.includes('type') && joinedLower.includes('serial'))) ||
+        (joinedLower.includes('dimension') && (joinedLower.includes('serial') || joinedLower.includes('no')))
+      ) {
+        if (joinedLower.includes('weight') || joinedLower.includes('wt') || joinedLower.includes('kg') || joinedLower.includes('น้ำหนัก')) {
+          hasWeightHeader = true;
         }
+        if (joinedLower.includes('dimension')) {
+          hasDimHeader = true;
+        }
+        continue;
+      }
+      dataLines.push(line);
+    }
+
+    setPasteDocumentTitle(detectedTitle);
+
+    const parsed = dataLines.map((line, idx) => {
+      const rawCols = splitCols(line);
+      while (rawCols.length > 0 && rawCols[rawCols.length - 1] === '') {
+        rawCols.pop();
+      }
+
+      // Drop leading "NO" index column (1, 2, 3...) when followed by non-numeric CCU type
+      let cols = rawCols;
+      if (cols.length >= 4 && /^\d{1,3}$/.test(cols[0]) && cols[1] && !isNumericCell(cols[1])) {
+        cols = cols.slice(1);
+      }
+
+      let lengthVal = 0;
+      let widthVal = 0;
+      let heightVal = 0;
+      let weightVal = 0;
+      let type = (cols[0] || '').trim();
+      let serialNumber = (cols[1] || '').trim();
+      let segment = '';
+      let rig = '';
+
+      // Check for combined dimension cell (e.g. "125x110" or "125x110x190") from col 2 onwards
+      const combinedIdx = cols.findIndex((c, i) => i >= 2 && parseDimTriple(c) !== null);
+      if (combinedIdx !== -1) {
+        const dims = parseDimTriple(cols[combinedIdx]) || [];
+        if (dims.length >= 2) {
+          lengthVal = Math.max(dims[0], dims[1]);
+          widthVal = Math.min(dims[0], dims[1]);
+          heightVal = dims[2] ? Math.round(dims[2]) : 0;
+        }
+        const afterDims = cols.slice(combinedIdx + 1).filter(c => isNumericCell(c));
+        if (afterDims.length > 0) {
+          weightVal = parseFloat(afterDims[0]) || 0;
+        }
+        const metaCols = cols.slice(2, combinedIdx).filter(Boolean);
+        segment = metaCols[0] || '';
+        rig = metaCols[1] || '';
+      } else {
+        // Scan numeric cells from the right (leaving at least col 0 = Type & col 1 = Serial)
+        const trailingNums: number[] = [];
+        let splitAt = cols.length;
+        for (let i = cols.length - 1; i >= 2 && trailingNums.length < 4; i--) {
+          const cell = cols[i];
+          if (isNumericCell(cell)) {
+            trailingNums.unshift(parseFloat(cell));
+            splitAt = i;
+          } else {
+            break;
+          }
+        }
+
+        const metaCols = cols.slice(2, splitAt).map(c => c.trim()).filter(Boolean);
+        segment = metaCols[0] || '';
+        rig = metaCols[1] || '';
+
+        if (trailingNums.length >= 4) {
+          lengthVal = Math.max(trailingNums[0], trailingNums[1]);
+          widthVal = Math.min(trailingNums[0], trailingNums[1]);
+          heightVal = Math.round(trailingNums[2]);
+          weightVal = trailingNums[3];
+        } else if (trailingNums.length === 3) {
+          const looksLikeLoadOutSheet = metaCols.length >= 2 || (hasDimHeader && !hasWeightHeader);
+          lengthVal = Math.max(trailingNums[0], trailingNums[1]);
+          widthVal = Math.min(trailingNums[0], trailingNums[1]);
+          if (looksLikeLoadOutSheet) {
+            heightVal = Math.round(trailingNums[2]);
+            weightVal = 0;
+          } else {
+            heightVal = 0;
+            weightVal = trailingNums[2];
+          }
+        } else if (trailingNums.length === 2) {
+          lengthVal = Math.max(trailingNums[0], trailingNums[1]);
+          widthVal = Math.min(trailingNums[0], trailingNums[1]);
+          weightVal = 0;
+        } else if (trailingNums.length === 1) {
+          lengthVal = trailingNums[0];
+        }
+      }
+
+      return {
+        id: `paste-${idx}-${Math.random().toString(36).substring(2, 7)}`,
+        type,
+        serialNumber,
+        segment,
+        rig,
+        length: isNaN(lengthVal) ? 0 : Math.round(lengthVal),
+        width: isNaN(widthVal) ? 0 : Math.round(widthVal),
+        height: isNaN(heightVal) ? 0 : Math.round(heightVal),
+        weight: isNaN(weightVal) ? 0 : Math.round(weightVal)
+      };
+    });
+    setPasteRows(parsed);
+  };
+
+  const pasteRowDiagnostics = useMemo(() => {
+    const existingSerials = new Set(
+      cargo
+        .map(c => c.serialNumber.trim().toLowerCase())
+        .filter(sn => sn && sn !== '-')
+    );
+    const pasteSerialCounts = new Map<string, number>();
+    pasteRows.forEach(r => {
+      const sn = r.serialNumber.trim().toLowerCase();
+      if (sn && sn !== '-') {
+        pasteSerialCounts.set(sn, (pasteSerialCounts.get(sn) || 0) + 1);
       }
     });
 
+    return pasteRows.map(row => {
+      const issues: string[] = [];
+      const invalidDim = !row.type.trim() || row.length <= 0 || row.width <= 0;
+      if (invalidDim) {
+        issues.push(t[lang].pasteInvalidDim);
+      } else {
+        const checkExceed = getUnplaceableItems(
+          [{ id: row.id, type: row.type, serialNumber: row.serialNumber, length: row.length, width: row.width, weight: row.weight, rig: row.rig || '-', segment: row.segment || '-' }],
+          trailerWidth,
+          trailerLength,
+          allowOverhang,
+          trailerCapacity
+        );
+        if (checkExceed.length > 0) {
+          issues.push(t[lang].pasteExceedsTrailer);
+        }
+      }
+      const snKey = row.serialNumber.trim().toLowerCase();
+      if (snKey && snKey !== '-' && (existingSerials.has(snKey) || (pasteSerialCounts.get(snKey) || 0) > 1)) {
+        issues.push(t[lang].pasteDuplicateSn);
+      }
+      const noWeight = !invalidDim && row.weight <= 0;
+      return {
+        id: row.id,
+        invalidDim,
+        noWeight,
+        hasWarning: issues.length > 0,
+        issues
+      };
+    });
+  }, [pasteRows, cargo, trailerWidth, trailerLength, allowOverhang, trailerCapacity, lang, t]);
+
+  const validPasteRowsCount = useMemo(
+    () => pasteRowDiagnostics.filter(d => !d.invalidDim).length,
+    [pasteRowDiagnostics]
+  );
+
+  const issuePasteRowsCount = useMemo(
+    () => pasteRowDiagnostics.filter(d => d.hasWarning).length,
+    [pasteRowDiagnostics]
+  );
+
+  const zeroWeightPasteRowsCount = useMemo(
+    () => pasteRowDiagnostics.filter(d => d.noWeight).length,
+    [pasteRowDiagnostics]
+  );
+
+  const invalidPasteRowsCount = useMemo(
+    () => pasteRowDiagnostics.filter(d => d.invalidDim).length,
+    [pasteRowDiagnostics]
+  );
+
+  const handleUpdatePasteRow = (
+    id: string,
+    field: 'type' | 'serialNumber' | 'length' | 'width' | 'weight',
+    value: string | number
+  ) => {
+    setPasteRows(prev => prev.map(r => (r.id === id ? { ...r, [field]: value } : r)));
+  };
+
+  const handleSwapPasteHeight = (id: string) => {
+    setPasteRows(prev =>
+      prev.map(r => {
+        if (r.id !== id || !r.height || r.height <= 0) return r;
+        const nextL = Math.max(r.height, r.width || r.length);
+        const nextW = Math.min(r.height, r.width || r.length);
+        return {
+          ...r,
+          length: nextL,
+          width: nextW,
+          height: r.length
+        };
+      })
+    );
+  };
+
+  const handleRemoveInvalidPasteRows = () => {
+    const invalidIds = new Set(pasteRowDiagnostics.filter(d => d.invalidDim).map(d => d.id));
+    setPasteRows(prev => prev.filter(r => !invalidIds.has(r.id)));
+  };
+
+  const handlePasteData = () => {
+    const newItems: CargoItem[] = pasteRows
+      .filter(r => r.type.trim() && r.length > 0 && r.width > 0)
+      .map(r => ({
+        id: crypto.randomUUID?.() || Math.random().toString(36).substring(2, 11),
+        type: r.type.trim(),
+        serialNumber: r.serialNumber.trim() || '-',
+        segment: r.segment?.trim() || '-',
+        rig: r.rig?.trim() || '-',
+        length: Number(r.length),
+        width: Number(r.width),
+        weight: Number(r.weight) || 0
+      }));
+
     if (newItems.length > 0) {
-      setCargo([...cargo, ...newItems]);
+      if (isLoadoutOrBackloadTitle(pasteDocumentTitle) && pasteDocumentTitle) {
+        setProjectName(pasteDocumentTitle);
+      }
+      setCargo(prev => [...prev, ...newItems]);
+      showNotice(t[lang].importedItemsMsg.replace('{count}', String(newItems.length)));
       setPasteValue('');
+      setPasteRows([]);
+      setPasteDocumentTitle(null);
       setShowPasteModal(false);
     }
+  };
+
+  const openPhotoScanner = () => {
+    setScanError(null);
+    setCameraError(null);
+    setShowPhotoModal(true);
+    setIsMobileDrawerOpen(false);
+  };
+
+  const closePhotoScanner = () => {
+    stopLiveCamera();
+    setShowPhotoModal(false);
+  };
+
+  const startLiveCamera = async () => {
+    setCameraError(null);
+    setScanError(null);
+    stopLiveCamera();
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setCameraError(t[lang].cameraUnavailable);
+        return;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 }
+        },
+        audio: false
+      });
+      cameraStreamRef.current = stream;
+      setPhotoPreviewUrl(null);
+      setScannedItems([]);
+      setScanDocumentTitle(null);
+      setIsLiveCameraActive(true);
+    } catch {
+      setCameraError(t[lang].cameraUnavailable);
+      setIsLiveCameraActive(false);
+    }
+  };
+
+  const compressCanvasSource = (
+    source: HTMLVideoElement | HTMLImageElement,
+    srcW: number,
+    srcH: number
+  ): { dataUrl: string; base64: string; mimeType: string } => {
+    const MAX_DIM = 2048;
+    const scale = Math.min(1, MAX_DIM / Math.max(srcW, srcH, 1));
+    const targetW = Math.max(1, Math.round(srcW * scale));
+    const targetH = Math.max(1, Math.round(srcH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Failed to initialize image canvas.');
+    }
+    ctx.drawImage(source, 0, 0, targetW, targetH);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+    const base64 = dataUrl.split(',')[1] || '';
+    return { dataUrl, base64, mimeType: 'image/jpeg' };
+  };
+
+  const analyzePhotoForCcu = async (dataUrl: string, base64: string, mimeType: string) => {
+    setPhotoPreviewUrl(dataUrl);
+    setScanError(null);
+    setScanDocumentTitle(null);
+    setIsScanningPhoto(true);
+    setScannedItems([]);
+
+    try {
+      const response = await fetch('/api/extract-ccu', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: base64,
+          mimeType,
+          language: lang
+        })
+      });
+
+      const payload = await response.json();
+      if (!response.ok) {
+        throw new Error(payload?.error || 'Failed to analyze CCU photo.');
+      }
+
+      if (typeof payload.documentTitle === 'string' && payload.documentTitle.trim()) {
+        setScanDocumentTitle(payload.documentTitle.trim());
+      }
+
+      const extracted = Array.isArray(payload.items) ? payload.items : [];
+      if (extracted.length === 0) {
+        setScanError(t[lang].scanNoItemsFound);
+        setScannedItems([
+          {
+            id: crypto.randomUUID?.() || Math.random().toString(36).substring(2, 11),
+            type: 'Basket',
+            serialNumber: '',
+            segment: '',
+            rig: '',
+            length: 0,
+            width: 0,
+            height: 0,
+            weight: 0,
+            confidence: 'low',
+            notes: ''
+          }
+        ]);
+      } else {
+        setScannedItems(
+          extracted.map((it: any) => ({
+            id: crypto.randomUUID?.() || Math.random().toString(36).substring(2, 11),
+            type: String(it.type || 'CCU'),
+            serialNumber: String(it.serialNumber || ''),
+            segment: String(it.segment || ''),
+            rig: String(it.rig || ''),
+            length: Number(it.length) || 0,
+            width: Number(it.width) || 0,
+            height: Number(it.height) || 0,
+            weight: Number(it.weight) || 0,
+            confidence: it.confidence === 'high' || it.confidence === 'medium' ? it.confidence : 'low',
+            notes: String(it.notes || '')
+          }))
+        );
+      }
+    } catch (error: any) {
+      console.error('Photo CCU Scan Error:', error);
+      setScanError(error?.message || 'Failed to analyze photo.');
+    } finally {
+      setIsScanningPhoto(false);
+    }
+  };
+
+  const handleCaptureLiveFrame = async () => {
+    const video = videoRef.current;
+    if (!video || video.videoWidth === 0 || video.videoHeight === 0) return;
+    try {
+      const { dataUrl, base64, mimeType } = compressCanvasSource(video, video.videoWidth, video.videoHeight);
+      stopLiveCamera();
+      await analyzePhotoForCcu(dataUrl, base64, mimeType);
+    } catch (err: any) {
+      setScanError(err?.message || 'Capture failed.');
+    }
+  };
+
+  const handlePhotoFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    stopLiveCamera();
+    setCameraError(null);
+    setScanError(null);
+
+    try {
+      const imgUrl = URL.createObjectURL(file);
+      const img = new Image();
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('Could not decode selected image.'));
+        img.src = imgUrl;
+      });
+      const { dataUrl, base64, mimeType } = compressCanvasSource(img, img.naturalWidth, img.naturalHeight);
+      URL.revokeObjectURL(imgUrl);
+      await analyzePhotoForCcu(dataUrl, base64, mimeType);
+    } catch (err: any) {
+      setScanError(err?.message || 'Failed to process image file.');
+    }
+  };
+
+  const handleUpdateScannedItem = (
+    id: string,
+    field: 'type' | 'serialNumber' | 'length' | 'width' | 'weight',
+    value: string | number
+  ) => {
+    setScannedItems(prev =>
+      prev.map(item => (item.id === id ? { ...item, [field]: value } : item))
+    );
+  };
+
+  const handleSwapScannedHeight = (id: string) => {
+    setScannedItems(prev =>
+      prev.map(item => {
+        if (item.id !== id || !item.height || item.height <= 0) return item;
+        const nextL = Math.max(item.height, item.width || item.length);
+        const nextW = Math.min(item.height, item.width || item.length);
+        return {
+          ...item,
+          length: nextL,
+          width: nextW,
+          height: item.length
+        };
+      })
+    );
+  };
+
+  const handleConfirmScannedItems = () => {
+    const validItems = scannedItems.filter(it => it.type.trim() && it.length > 0 && it.width > 0);
+    if (validItems.length === 0) {
+      setScanError(t[lang].scanNoItemsFound);
+      return;
+    }
+
+    const toAdd: CargoItem[] = validItems.map(it => ({
+      id: crypto.randomUUID?.() || Math.random().toString(36).substring(2, 11),
+      type: it.type.trim(),
+      serialNumber: it.serialNumber.trim() || '-',
+      length: Number(it.length),
+      width: Number(it.width),
+      weight: Number(it.weight) || 0,
+      rig: it.rig?.trim() || 'COSL GIFT',
+      segment: it.segment?.trim() || 'Testing'
+    }));
+
+    if (isLoadoutOrBackloadTitle(scanDocumentTitle) && scanDocumentTitle) {
+      setProjectName(scanDocumentTitle);
+    }
+    setCargo(prev => [...prev, ...toAdd]);
+    showNotice(t[lang].addedFromPhotoMsg.replace('{count}', String(toAdd.length)));
+    setScannedItems([]);
+    setScanDocumentTitle(null);
+    setPhotoPreviewUrl(null);
+    setScanError(null);
+    closePhotoScanner();
   };
 
   const generateAIInsights = async () => {
     if (cargo.length === 0) return;
     setIsAnalyzing(true);
     try {
-      // Robust API key detection for both AI Studio and Vercel/Vite environments
-      const apiKey = process.env.GEMINI_API_KEY || (import.meta as any).env?.VITE_GEMINI_API_KEY;
-      
-      if (!apiKey) {
-        throw new Error("GEMINI_API_KEY not found in environment variables.");
-      }
-
-      const ai = new GoogleGenAI({ apiKey });
-      const prompt = `You are an expert in Heavy Vehicle Cargo Securement, strictly following SLB (Schlumberger) safety standards. 
-Your task is to evaluate the match between a specific cargo and a trailer based on the manifest below and provide a comprehensive, safe loading and securing plan.
-
-PROJECT: "${projectName}"
-TRAILER DATA: Capacity ${trailerCapacity}kg per trailer, Dimensions ${trailerWidth}x${trailerLength}cm.
-MANIFEST: ${JSON.stringify(cargo.map(i => ({ type: i.type, sn: i.serialNumber, dim: i.length + 'x' + i.width, wt: i.weight + 'kg' })))}
-CURRENT PLAN: ${trailers.length} trailers utilized.
-
-STRICT SLB SECUREMENT RULES (MANDATORY):
-1. WEIGHT & DISTRIBUTION: 
-   - CoG (Center of Gravity): Must be on longitudinal centerline and as low as possible. Heavy items at the bottom.
-   - 60/50 Rule: Max 60% weight on center 50% of deck length.
-   - Overhang: Max 1.5 meters from trailer rear. STRICT RULE: At least 70% of the cargo length must be supported on the trailer deck. Strictly PROHIBITED to place cargo on the Tail Roller.
-   - Safety Gap: Maintain a mandatory 3-inch (approx. 7.5cm) gap between all cargo items to ensure safe crane operation and avoid snagging.
-   - Blocking: Placing cargo against the front end structure (headboard) or other cargo reduces required tie-down capacity by 50%.
-   - Aggregate WLL Calculation: Must calculate and show that Aggregate WLL is at least 50% of the cargo weight.
-
-2. EQUIPMENT & FRICTION:
-   - ONLY Ratchet type load binders. 'Break Over' binders are PROHIBITED.
-   - Wood Dunnage: Width must ALWAYS be greater than height. Never place wood vertically.
-   - Friction Mats: Mandatory under all items. Steel-on-Steel (0.26 CoF) vs Rubber Mats (0.56 CoF). Note: Total securement load is reduced when using rubber mats.
-   - Grade 70 chains minimum 3/8" (10mm).
-
-3. SPECIFIC CARGO HANDLING:
-   - ISO Containers / CCUs: Use Twist locks (max 12mm horiz/10mm vert play) or X-pattern Direct Tie-down. LOADED units = TOP STRAPPING PROHIBITED.
-   - Wheeled Equipment: Direct tie-downs plus wheel blocking (wooden blocks) is mandatory.
-   - Round Pipes: Must be on dunnage, aligned (not staggered), pushed against headboard. Double wrap for loose pipes. Secure each layer.
-   - Pallets / Big Bags (FIBC): Arrange tightly (bundling). Pyramid stacking (1 unit on top of 4 bottom units). Min 2 straps for front/back rows, 1 strap for middle.
-
-4. SECURING QUANTITIES:
-   - Min 2 tie-downs for first 3 meters, plus 1 for every additional 3 meters or fraction.
-   - Weight rule: 1 tie-down for every 4,500kg if weight rule > length rule.
-
-5. FORCES (Dynamics): System must withstand: 0.8g Forward (Braking), 0.5g Rearward (Acceleration), 0.5g Lateral (Cornering), 0.2g Upward (Bumps).
-
-OUTPUT FORMAT (Must be in Thai):
-1. สรุปความปลอดภัย (Safety Summary): [ปลอดภัย / ต้องแก้ไข / ไม่ปลอดภัย]
-2. การจัดวางและการกระจายน้ำหนัก (Positioning & Weight Distribution): วิเคราะห์ CoG, กฎ 60/50 และการยื่นเหลื่อม (Overhang/Tail Roller)
-3. การคำนวณ WLL และจำนวนสายรัด (WLL & Tie-down Calculation): แสดงการคำนวณ aggregate WLL 50% และจำนวนสายรัดตามกฎความยาว/น้ำหนัก
-4. อุปกรณ์และการจัดการแรงเสียดทาน (Equipment & Friction): เน้นเรื่องแผ่นยางรอง (Friction Mats) และการจัดวางไม้หมอน (Dunnage)
-5. วิธีการรัดตรึงเฉพาะทาง (Specific Securing Strategy): เจาะจงตามประเภทสินค้า (ตู้ CCU, ท่อ, รถล้อ) ตามกฎ SLB
-6. ข้อควรระวังพิเศษสำหรับ SLB (SLB Critical Precautions)
-
-Keep the technical terminology accurate but the explanation clear for field operators.`;
-
-      const response = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
-        contents: prompt
+      const response = await fetch('/api/ai-insights', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectName,
+          trailerCapacity,
+          trailerWidth,
+          trailerLength,
+          trailerCount: trailers.length,
+          cargo: cargo.map(i => ({
+            type: i.type,
+            serialNumber: i.serialNumber,
+            length: i.length,
+            width: i.width,
+            weight: i.weight
+          }))
+        })
       });
-      
-      setAiAnalysis(response.text);
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error || 'Failed to generate AI insights.');
+      }
+      setAiAnalysis(data.text || '');
     } catch (error: any) {
       console.error("AI Analysis Error:", error);
       setAiAnalysis(`Error: ${error.message || "Failed to generate AI insights."}`);
@@ -726,9 +1237,19 @@ Keep the technical terminology accurate but the explanation clear for field oper
           <span className="font-bold text-sm tracking-tight hidden sm:inline">TrailerLoad Elite</span>
         </div>
 
-        <div className="flex gap-1 bg-slate-800 p-0.5 rounded-lg border border-slate-700">
-          <button onClick={() => setLang('en')} className={`min-h-[32px] px-2.5 text-[10px] font-black rounded ${lang === 'en' ? 'bg-amber-500 text-slate-900' : 'text-white/50'}`}>EN</button>
-          <button onClick={() => setLang('th')} className={`min-h-[32px] px-2.5 text-[10px] font-black rounded ${lang === 'th' ? 'bg-amber-500 text-slate-900' : 'text-white/50'}`}>TH</button>
+        <div className="flex items-center gap-1.5">
+          <button
+            onClick={openPhotoScanner}
+            className="min-h-[40px] px-2.5 rounded-lg bg-amber-500 text-slate-900 flex items-center gap-1.5 text-xs font-black active:scale-95 transition-transform"
+            aria-label={t[lang].scanCcuBtn}
+          >
+            <Camera size={16} />
+            <span className="hidden xs:inline">CCU</span>
+          </button>
+          <div className="flex gap-1 bg-slate-800 p-0.5 rounded-lg border border-slate-700">
+            <button onClick={() => setLang('en')} className={`min-h-[32px] px-2 text-[10px] font-black rounded ${lang === 'en' ? 'bg-amber-500 text-slate-900' : 'text-white/50'}`}>EN</button>
+            <button onClick={() => setLang('th')} className={`min-h-[32px] px-2 text-[10px] font-black rounded ${lang === 'th' ? 'bg-amber-500 text-slate-900' : 'text-white/50'}`}>TH</button>
+          </div>
         </div>
       </div>
 
@@ -806,6 +1327,12 @@ Keep the technical terminology accurate but the explanation clear for field oper
 
              <section className="space-y-3">
                 <h3 className="text-[10px] text-white/40 uppercase font-bold">{t[lang].manageManifest}</h3>
+                <button
+                  onClick={openPhotoScanner}
+                  className="w-full bg-amber-500/15 border border-amber-500/50 hover:bg-amber-500 hover:text-slate-900 text-amber-300 rounded py-2.5 text-xs font-black flex items-center justify-center gap-2 min-h-[42px] transition-colors"
+                >
+                  <Camera size={15} /> {t[lang].scanCcuBtn}
+                </button>
                 <button
                   onClick={() => {
                     setShowPasteModal(true);
@@ -924,6 +1451,26 @@ Keep the technical terminology accurate but the explanation clear for field oper
                      <span className="text-[9px] sm:text-[8px] text-gray-500 font-bold uppercase">{t[lang].alongsideBasket}</span>
                      <span className={`text-[10px] font-black ${allowLooseToolAlongsideBasket ? 'text-blue-600' : 'text-gray-400'}`}>{allowLooseToolAlongsideBasket ? 'ON' : 'OFF'}</span>
                    </button>
+                   <div className="hidden sm:block w-px h-6 bg-gray-100 mx-1"></div>
+                   <div className="col-span-3 sm:col-span-1 flex sm:flex-col items-center justify-between sm:justify-center px-2 sm:px-1 py-1 sm:py-0.5 rounded-lg bg-slate-50 sm:bg-transparent border border-gray-100 sm:border-0 gap-1">
+                     <span className="text-[9px] sm:text-[8px] text-gray-500 font-bold uppercase whitespace-nowrap">{t[lang].toteMaxLabel}</span>
+                     <div className="flex items-center gap-0.5 bg-gray-100 p-0.5 rounded-md">
+                       {[7, 8, 0].map(limitVal => (
+                         <button
+                           key={limitVal}
+                           type="button"
+                           onClick={() => setMaxToteTanksPerTrailer(limitVal)}
+                           className={`px-1.5 py-0.5 rounded text-[10px] font-black transition-colors ${
+                             maxToteTanksPerTrailer === limitVal
+                               ? 'bg-slate-900 text-white shadow-2xs'
+                               : 'text-slate-500 hover:text-slate-800'
+                           }`}
+                         >
+                           {limitVal === 0 ? '∞' : limitVal}
+                         </button>
+                       ))}
+                     </div>
+                   </div>
                 </div>
               </div>
            </div>
@@ -1033,6 +1580,8 @@ Keep the technical terminology accurate but the explanation clear for field oper
             const hasWeightIssue =
               weightMetrics.totalWeight > 0 &&
               (weightMetrics.is6050Violated || weightMetrics.isTailHeavy || weightMetrics.isLateralOffCenter);
+            const toteTankCount = trailer.items.filter(isToteTankItem).length;
+            const isOverToteLimit = maxToteTanksPerTrailer > 0 && toteTankCount > maxToteTanksPerTrailer;
             return (
               <div key={trailer.id} data-trailer-id={trailer.id} className={`trailer-card bg-white rounded-2xl border transition-all overflow-hidden flex flex-col ${draggedItemId ? 'ring-2 ring-amber-500/10 border-amber-200 shadow-amber-900/5' : 'border-gray-200 shadow-xl'}`}>
                 <div className="px-4 py-4 sm:px-6 lg:px-8 lg:py-5 border-b border-gray-100 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -1056,6 +1605,18 @@ Keep the technical terminology accurate but the explanation clear for field oper
                             <span className="flex items-center gap-1"><Box size={11} className="text-slate-400" /> {trailer.items.length} {t[lang].units}</span>
                             <span className="trailer-bed-size-badge text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 font-black inline-block align-middle text-center">{trailer.width}x{trailer.length} cm {t[lang].bed}</span>
                             <span className="flex items-center gap-1"><Hash size={11} className="text-slate-400" /> {t[lang].payload}: {trailer.totalWeight} / {trailer.capacity} kg</span>
+                            {toteTankCount > 0 && (
+                              <span
+                                className={`trailer-bed-size-badge px-2 py-0.5 rounded border font-black inline-block align-middle text-center ${
+                                  isOverToteLimit
+                                    ? 'bg-red-50 text-red-700 border-red-300'
+                                    : 'bg-blue-50 text-blue-700 border-blue-200'
+                                }`}
+                              >
+                                TOTE: {toteTankCount}{maxToteTanksPerTrailer > 0 ? `/${maxToteTanksPerTrailer}` : ''}
+                                {isOverToteLimit ? ` (${t[lang].toteOverLimit})` : ''}
+                              </span>
+                            )}
                             {weightMetrics.totalWeight > 0 && (
                               <>
                                 <span
@@ -1155,8 +1716,11 @@ Keep the technical terminology accurate but the explanation clear for field oper
                     ></div>
                     {trailer.items.map((item) => {
                       const mPos = manualPositions[item.id];
-                      const dX = mPos ? mPos.x : item.x;
-                      const dY = mPos ? mPos.y : item.y;
+                      const baseX = mPos ? mPos.x : item.x;
+                      const baseY = mPos ? mPos.y : item.y;
+                      const isDraggingThis = activeDeckDragPos?.id === item.id;
+                      const dX = isDraggingThis ? activeDeckDragPos.x : baseX;
+                      const dY = isDraggingThis ? activeDeckDragPos.y : baseY;
                       const isB = isBasketItem(item);
                       const isLT = isLooseToolItem(item);
                       const isR = item.type.toLowerCase().includes('rack');
@@ -1180,64 +1744,122 @@ Keep the technical terminology accurate but the explanation clear for field oper
                       const boxPxH = item.width * activeDeckScale;
                       const isCompactBox = boxPxW < 55 || boxPxH < 28;
 
+                      const handleDeckItemPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+                        if (e.pointerType === 'mouse' && e.button !== 0) return;
+                        if ((e.target as HTMLElement).closest('button')) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+
+                        deckDragCleanupRef.current?.();
+
+                        const startClientX = e.clientX;
+                        const startClientY = e.clientY;
+                        const origX = baseX;
+                        const origY = baseY;
+                        const scale = activeDeckScale;
+                        const maxAllowedOh = allowOverhang ? Math.min(MAX_OVERHANG_CM, item.length * 0.3) : 0;
+                        const maxX = Math.max(0, trailer.width - item.width);
+                        const maxY = Math.max(0, trailer.length + maxAllowedOh - item.length);
+
+                        let latestX = origX;
+                        let latestY = origY;
+                        let hasMoved = false;
+
+                        setActiveDeckDragPos({ id: item.id, x: origX, y: origY });
+
+                        const computeClamped = (clientX: number, clientY: number) => {
+                          const deltaYCm = (clientX - startClientX) / scale;
+                          const deltaXCm = (clientY - startClientY) / scale;
+                          const nextX = Math.min(maxX, Math.max(0, origX + deltaXCm));
+                          const nextY = Math.min(maxY, Math.max(0, origY + deltaYCm));
+                          return { nextX, nextY };
+                        };
+
+                        const handlePointerMove = (moveEvt: PointerEvent) => {
+                          if (!hasMoved && Math.hypot(moveEvt.clientX - startClientX, moveEvt.clientY - startClientY) > 2) {
+                            hasMoved = true;
+                          }
+                          const { nextX, nextY } = computeClamped(moveEvt.clientX, moveEvt.clientY);
+                          latestX = nextX;
+                          latestY = nextY;
+                          setActiveDeckDragPos({ id: item.id, x: nextX, y: nextY });
+
+                          const col = checkCargoCollision(
+                            item.id,
+                            nextX,
+                            nextY,
+                            item.width,
+                            item.length,
+                            siblingItems,
+                            trailer.width,
+                            trailer.length,
+                            allowOverhang
+                          );
+                          if (col.collidingIds.length > 0 || col.outOfBounds || col.overhangViolation) {
+                            setDragCollisionAlert({
+                              trailerId: trailer.id,
+                              activeId: item.id,
+                              ...col
+                            });
+                          } else {
+                            setDragCollisionAlert(prev => (prev?.activeId === item.id ? null : prev));
+                          }
+                        };
+
+                        const cleanup = () => {
+                          window.removeEventListener('pointermove', handlePointerMove);
+                          window.removeEventListener('pointerup', handlePointerUp);
+                          window.removeEventListener('pointercancel', handlePointerCancel);
+                          deckDragCleanupRef.current = null;
+                        };
+
+                        const handlePointerUp = (upEvt: PointerEvent) => {
+                          cleanup();
+                          setDragCollisionAlert(null);
+                          setActiveDeckDragPos(null);
+
+                          if (!hasMoved) return;
+
+                          const { nextX, nextY } = computeClamped(upEvt.clientX, upEvt.clientY);
+                          latestX = nextX;
+                          latestY = nextY;
+
+                          const col = checkCargoCollision(
+                            item.id,
+                            latestX,
+                            latestY,
+                            item.width,
+                            item.length,
+                            siblingItems,
+                            trailer.width,
+                            trailer.length,
+                            allowOverhang
+                          );
+                          if (col.collidingIds.length > 0 || col.outOfBounds || col.overhangViolation) {
+                            showNotice(t[lang].dragCollisionWarn);
+                            return;
+                          }
+                          setManualPositions(p => ({ ...p, [item.id]: { x: latestX, y: latestY } }));
+                        };
+
+                        const handlePointerCancel = () => {
+                          cleanup();
+                          setDragCollisionAlert(null);
+                          setActiveDeckDragPos(null);
+                        };
+
+                        window.addEventListener('pointermove', handlePointerMove);
+                        window.addEventListener('pointerup', handlePointerUp);
+                        window.addEventListener('pointercancel', handlePointerCancel);
+                        deckDragCleanupRef.current = cleanup;
+                      };
+
                       return (
-                        <motion.div
-                          drag
-                          dragMomentum={false}
-                          dragConstraints={{
-                            left: -dY * activeDeckScale,
-                            top: -dX * activeDeckScale,
-                            right: (trailer.length + (allowOverhang ? Math.min(MAX_OVERHANG_CM, item.length * 0.3) : 0) - item.length - dY) * activeDeckScale,
-                            bottom: (trailer.width - item.width - dX) * activeDeckScale
-                          }}
-                          onDrag={(_, inf) => {
-                            const nextX = dX + inf.offset.y / activeDeckScale;
-                            const nextY = dY + inf.offset.x / activeDeckScale;
-                            const col = checkCargoCollision(
-                              item.id,
-                              nextX,
-                              nextY,
-                              item.width,
-                              item.length,
-                              siblingItems,
-                              trailer.width,
-                              trailer.length,
-                              allowOverhang
-                            );
-                            if (col.collidingIds.length > 0 || col.outOfBounds || col.overhangViolation) {
-                              setDragCollisionAlert({
-                                trailerId: trailer.id,
-                                activeId: item.id,
-                                ...col
-                              });
-                            } else {
-                              setDragCollisionAlert(prev => (prev?.activeId === item.id ? null : prev));
-                            }
-                          }}
-                          onDragEnd={(_, inf) => {
-                            setDragCollisionAlert(null);
-                            const nextX = dX + inf.offset.y / activeDeckScale;
-                            const nextY = dY + inf.offset.x / activeDeckScale;
-                            const col = checkCargoCollision(
-                              item.id,
-                              nextX,
-                              nextY,
-                              item.width,
-                              item.length,
-                              siblingItems,
-                              trailer.width,
-                              trailer.length,
-                              allowOverhang
-                            );
-                            if (col.collidingIds.length > 0 || col.outOfBounds || col.overhangViolation) {
-                              setDragResetNonce(prev => ({ ...prev, [item.id]: (prev[item.id] || 0) + 1 }));
-                              showNotice(t[lang].dragCollisionWarn);
-                              return;
-                            }
-                            setManualPositions(p => ({ ...p, [item.id]: { x: nextX, y: nextY } }));
-                          }}
-                          key={`${item.id}-${dragResetNonce[item.id] || 0}-${activeDeckScale}`}
-                          className={`cargo-card touch-none absolute border sm:border-2 overflow-visible flex flex-col items-center justify-center p-0.5 cursor-move transition-colors active:scale-95 group/cargo
+                        <div
+                          onPointerDown={handleDeckItemPointerDown}
+                          key={item.id}
+                          className={`cargo-card touch-none select-none absolute border sm:border-2 overflow-visible flex flex-col items-center justify-center p-0.5 cursor-move group/cargo
+                            ${isDraggingThis ? 'z-50 shadow-2xl ring-2 ring-white/90' : 'transition-colors'}
                             ${hasCollisionHighlight ? '!border-red-600 ring-4 ring-red-500/75 z-50' : ''}
                             ${isB ? 'bg-amber-400 border-amber-600 text-amber-900' : isLT ? 'bg-emerald-500 border-emerald-700 text-white' : isR ? 'bg-orange-500 border-orange-700 text-white' : isC ? 'bg-blue-500 border-blue-700 text-white' : 'bg-slate-400 border-slate-500 text-slate-900'}`}
                           style={{left: `${dY * activeDeckScale}px`, top: `${dX * activeDeckScale}px`, width: `${boxPxW}px`, height: `${boxPxH}px`}}
@@ -1291,7 +1913,7 @@ Keep the technical terminology accurate but the explanation clear for field oper
                               <Trash2 size={10}/>
                             </button>
                           </div>
-                        </motion.div>
+                        </div>
                       );
                     })}
                   </div>
@@ -1415,20 +2037,648 @@ Keep the technical terminology accurate but the explanation clear for field oper
       </main>
 
       <AnimatePresence>
-        {showPasteModal && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-6">
-            <motion.div initial={{opacity:0}} animate={{opacity:1}} exit={{opacity:0}} onClick={()=>setShowPasteModal(false)} className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" />
-            <motion.div initial={{opacity:0, scale:0.95}} animate={{opacity:1, scale:1}} exit={{opacity:0, scale:0.95}} className="relative w-full max-w-2xl bg-white rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden max-h-[92vh]">
-              <div className="px-5 py-4 sm:px-10 sm:py-8 border-b border-gray-100">
-                <h2 className="text-lg sm:text-2xl font-black text-slate-900 flex items-center gap-3"><Maximize2 className="text-amber-500 shrink-0" /> {t[lang].spreadsheetImport}</h2>
-                <p className="text-xs sm:text-sm text-gray-500 mt-1.5 sm:mt-2">{t[lang].requiredOrder} <span className="font-mono text-blue-600 font-bold text-xs">Type | Serial | Length | Width | Weight</span></p>
+        {showPhotoModal && (
+          <div className="fixed inset-0 z-[105] flex items-center justify-center p-3 sm:p-6 no-print">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={closePhotoScanner}
+              className="absolute inset-0 bg-slate-900/70 backdrop-blur-sm"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              className="relative w-full max-w-2xl bg-white rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden max-h-[92vh]"
+            >
+              <div className="px-5 py-4 sm:px-8 sm:py-6 border-b border-gray-100 flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 className="text-lg sm:text-xl font-black text-slate-900 flex items-center gap-2.5">
+                    <Camera className="text-amber-500 shrink-0" size={20} />
+                    <span>{t[lang].scanModalTitle}</span>
+                  </h2>
+                  <p className="text-xs text-gray-500 mt-1 leading-relaxed">{t[lang].scanModalDesc}</p>
+                </div>
+                <button
+                  onClick={closePhotoScanner}
+                  className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center shrink-0"
+                  aria-label="Close"
+                >
+                  <X size={18} />
+                </button>
               </div>
-              <div className="p-4 sm:p-8 overflow-y-auto"><textarea className="w-full h-44 sm:h-64 border-2 border-slate-100 bg-slate-50/50 rounded-xl sm:rounded-2xl p-4 sm:p-6 font-mono text-xs sm:text-sm outline-none focus:border-amber-500 focus:bg-white transition-all shadow-inner" placeholder="Workshop Container	09-009	Testing	COSL GIFT	490	244..." value={pasteValue} onChange={e => setPasteValue(e.target.value)} /></div>
-              <div className="px-5 py-4 sm:px-10 sm:py-6 bg-slate-50 flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3">
-                <span className="text-[10px] text-slate-400 font-bold uppercase">{t[lang].units}: {pasteValue.split('\n').filter(l=>l.trim()).length}</span>
+
+              <div className="p-4 sm:p-6 overflow-y-auto space-y-4">
+                <input
+                  ref={cameraCaptureInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={handlePhotoFileSelected}
+                  className="hidden"
+                />
+                <input
+                  ref={galleryUploadInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handlePhotoFileSelected}
+                  className="hidden"
+                />
+
+                {/* Capture Source Controls */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={startLiveCamera}
+                    className="min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Camera size={15} className="text-amber-400" />
+                    <span>{t[lang].openLiveCamera}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => cameraCaptureInputRef.current?.click()}
+                    className="min-h-[44px] px-3 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-900 text-xs font-black flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Camera size={15} />
+                    <span>{t[lang].takePhotoBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => galleryUploadInputRef.current?.click()}
+                    className="min-h-[44px] px-3 py-2.5 rounded-xl bg-white border border-gray-200 hover:bg-gray-50 text-slate-700 text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Upload size={15} className="text-slate-500" />
+                    <span>{t[lang].uploadPhotoBtn}</span>
+                  </button>
+                </div>
+
+                {cameraError && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5 text-xs text-amber-800 font-semibold flex items-center gap-2">
+                    <AlertTriangle size={15} className="shrink-0 text-amber-600" />
+                    <span>{cameraError}</span>
+                  </div>
+                )}
+
+                {/* Live Camera Viewfinder */}
+                {isLiveCameraActive && (
+                  <div className="relative rounded-2xl overflow-hidden bg-slate-950 border border-slate-800">
+                    <video
+                      ref={videoRef}
+                      autoPlay
+                      playsInline
+                      muted
+                      className="w-full max-h-[300px] object-cover"
+                    />
+                    <div className="p-3 bg-slate-900/95 flex items-center justify-center gap-3">
+                      <button
+                        type="button"
+                        onClick={handleCaptureLiveFrame}
+                        className="min-h-[44px] px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-900 text-sm font-black flex items-center gap-2 shadow-lg"
+                      >
+                        <Camera size={16} />
+                        <span>{t[lang].captureFrame}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={stopLiveCamera}
+                        className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-800 text-white/80 text-xs font-bold"
+                      >
+                        {t[lang].cancel}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Photo Preview & Scanning Status */}
+                {photoPreviewUrl && !isLiveCameraActive && (
+                  <div className="relative rounded-2xl overflow-hidden border border-gray-200 bg-slate-950 flex items-center justify-center">
+                    <img
+                      src={photoPreviewUrl}
+                      alt="CCU preview"
+                      className="max-h-[220px] w-full object-contain"
+                    />
+                    {isScanningPhoto && (
+                      <div className="absolute inset-0 bg-slate-900/75 backdrop-blur-xs flex flex-col items-center justify-center text-white gap-2 p-4 text-center">
+                        <Loader2 size={28} className="animate-spin text-amber-400" />
+                        <p className="text-xs sm:text-sm font-bold">{t[lang].scanningPhoto}</p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {scanError && (
+                  <div className="bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5 text-xs text-red-700 font-semibold flex items-center gap-2">
+                    <AlertTriangle size={15} className="shrink-0 text-red-600" />
+                    <span>{scanError}</span>
+                  </div>
+                )}
+
+                {/* Editable Extracted Items */}
+                {scannedItems.length > 0 && !isScanningPhoto && (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="text-xs font-black text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+                          <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />
+                          <span>{t[lang].scanResultTitle} ({scannedItems.length})</span>
+                        </h3>
+                        {scanDocumentTitle && (
+                          <p className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-0.5 mt-1 inline-block">
+                            {isLoadoutOrBackloadTitle(scanDocumentTitle) ? `${t[lang].autoProjectTitleHint} ` : ''}{scanDocumentTitle}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setScannedItems(prev => [
+                            ...prev,
+                            {
+                              id: crypto.randomUUID?.() || Math.random().toString(36).substring(2, 11),
+                              type: 'Basket',
+                              serialNumber: '',
+                              segment: '',
+                              rig: '',
+                              length: 0,
+                              width: 0,
+                              height: 0,
+                              weight: 0,
+                              confidence: 'low',
+                              notes: ''
+                            }
+                          ])
+                        }
+                        className="text-xs font-bold text-blue-600 hover:text-blue-700 flex items-center gap-1"
+                      >
+                        <Plus size={14} /> {t[lang].addToManifest}
+                      </button>
+                    </div>
+
+                    {scannedItems.every(it => (it.weight || 0) <= 0) && (
+                      <div className="bg-slate-100 border border-slate-200 rounded-xl px-3.5 py-2 text-[11px] text-slate-700 font-semibold flex items-center gap-2">
+                        <Info size={14} className="shrink-0 text-slate-500" />
+                        <span>{t[lang].scanNoWeightNotice}</span>
+                      </div>
+                    )}
+
+                    <div className="space-y-2.5">
+                      {scannedItems.map((item, idx) => {
+                        const confText =
+                          item.confidence === 'high'
+                            ? t[lang].scanConfidenceHigh
+                            : item.confidence === 'medium'
+                            ? t[lang].scanConfidenceMedium
+                            : t[lang].scanConfidenceLow;
+                        const confClass =
+                          item.confidence === 'high'
+                            ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                            : item.confidence === 'medium'
+                            ? 'text-amber-800 bg-amber-50 border-amber-200'
+                            : 'text-red-700 bg-red-50 border-red-200';
+                        return (
+                          <div key={item.id} className="border border-gray-200 rounded-xl p-3 bg-slate-50/70 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono text-[11px] font-bold text-slate-400">#{idx + 1}</span>
+                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${confClass}`}>
+                                  {confText}
+                                </span>
+                                {(item.segment || item.rig) && (
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white border border-gray-200 text-slate-600">
+                                    {[item.segment, item.rig].filter(Boolean).join(' • ')}
+                                  </span>
+                                )}
+                                {item.height && item.height > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSwapScannedHeight(item.id)}
+                                    className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700 transition-colors"
+                                  >
+                                    {t[lang].scanSwapHeight.replace('{h}', String(item.height))}
+                                  </button>
+                                ) : null}
+                              </div>
+                              {scannedItems.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setScannedItems(prev => prev.filter(x => x.id !== item.id))}
+                                  className="text-red-500 hover:text-red-700 p-1"
+                                  aria-label={t[lang].delete}
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              )}
+                            </div>
+
+                            {item.notes && (
+                              <p className="text-[11px] text-slate-600 leading-snug">{item.notes}</p>
+                            )}
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <div>
+                                <label className="block text-[10px] font-bold text-gray-500 mb-0.5">{t[lang].itemType}</label>
+                                <input
+                                  value={item.type}
+                                  onChange={e => handleUpdateScannedItem(item.id, 'type', e.target.value)}
+                                  className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-bold outline-none focus:border-amber-500"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-bold text-gray-500 mb-0.5">{t[lang].serialNumber}</label>
+                                <input
+                                  value={item.serialNumber}
+                                  onChange={e => handleUpdateScannedItem(item.id, 'serialNumber', e.target.value)}
+                                  className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold outline-none focus:border-amber-500"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-3 gap-2">
+                              <div>
+                                <label className="block text-[10px] font-bold text-gray-500 mb-0.5">{t[lang].length}</label>
+                                <input
+                                  type="number"
+                                  value={item.length || ''}
+                                  onChange={e => handleUpdateScannedItem(item.id, 'length', Number(e.target.value))}
+                                  className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold outline-none focus:border-amber-500"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-bold text-gray-500 mb-0.5">{t[lang].width}</label>
+                                <input
+                                  type="number"
+                                  value={item.width || ''}
+                                  onChange={e => handleUpdateScannedItem(item.id, 'width', Number(e.target.value))}
+                                  className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold outline-none focus:border-amber-500"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-bold text-gray-500 mb-0.5">{t[lang].weight}</label>
+                                <input
+                                  type="number"
+                                  placeholder="0"
+                                  value={item.weight || ''}
+                                  onChange={e => handleUpdateScannedItem(item.id, 'weight', Number(e.target.value))}
+                                  className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold outline-none focus:border-amber-500"
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="px-5 py-4 sm:px-8 sm:py-5 bg-slate-50 border-t border-gray-100 flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-2.5">
+                {photoPreviewUrl && !isScanningPhoto ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPhotoPreviewUrl(null);
+                      setScannedItems([]);
+                      setScanDocumentTitle(null);
+                      setScanError(null);
+                    }}
+                    className="min-h-[42px] px-4 rounded-xl border border-gray-200 bg-white text-slate-600 text-xs font-bold"
+                  >
+                    {t[lang].retakePhoto}
+                  </button>
+                ) : <span className="hidden sm:inline" />}
+                <div className="flex gap-2.5 justify-end">
+                  <button
+                    type="button"
+                    onClick={closePhotoScanner}
+                    className="min-h-[42px] px-4 text-sm font-bold text-slate-500"
+                  >
+                    {t[lang].cancel}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isScanningPhoto || scannedItems.length === 0}
+                    onClick={handleConfirmScannedItems}
+                    className="min-h-[42px] bg-amber-500 hover:bg-amber-400 text-slate-900 rounded-xl px-6 py-2 text-sm font-black disabled:opacity-40 transition-colors"
+                  >
+                    {t[lang].addScannedToList} ({scannedItems.filter(it => it.type.trim() && it.length > 0 && it.width > 0).length})
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {showPasteModal && (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-2.5 sm:p-6 no-print">
+            <motion.div initial={{opacity:0}} animate={{opacity:1}} exit={{opacity:0}} onClick={()=>setShowPasteModal(false)} className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" />
+            <motion.div initial={{opacity:0, scale:0.95}} animate={{opacity:1, scale:1}} exit={{opacity:0, scale:0.95}} className="relative w-full max-w-4xl bg-white rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden max-h-[92vh]">
+              <div className="px-4 py-3.5 sm:px-8 sm:py-6 border-b border-gray-100 flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-lg sm:text-2xl font-black text-slate-900 flex items-center gap-2.5">
+                    <Maximize2 className="text-amber-500 shrink-0" size={20} /> {t[lang].spreadsheetImport}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-gray-500 mt-1">
+                    {t[lang].requiredOrder} <span className="font-mono text-blue-600 font-bold text-xs">{t[lang].pasteFormatHint}</span>
+                  </p>
+                </div>
+                <button
+                  onClick={() => setShowPasteModal(false)}
+                  className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center shrink-0"
+                  aria-label="Close"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-6 overflow-y-auto space-y-4">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
+                      Excel / CSV / Load-Out List
+                    </span>
+                    {(pasteValue || pasteRows.length > 0) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPasteValue('');
+                          setPasteRows([]);
+                          setPasteDocumentTitle(null);
+                        }}
+                        className="text-xs font-bold text-slate-500 hover:text-red-600 transition-colors"
+                      >
+                        {t[lang].pasteClearText}
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    className={`w-full border-2 border-slate-200 bg-slate-50/60 rounded-xl p-3 sm:p-4 font-mono text-xs sm:text-sm outline-none focus:border-amber-500 focus:bg-white transition-all shadow-inner ${pasteRows.length > 0 ? 'h-24 sm:h-28' : 'h-44 sm:h-52'}`}
+                    placeholder={t[lang].pastePlaceholder}
+                    value={pasteValue}
+                    onChange={e => handlePasteTextChange(e.target.value)}
+                  />
+                </div>
+
+                {pasteDocumentTitle && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2 text-xs text-amber-900 font-bold flex items-center gap-2">
+                    <Sparkles size={14} className="shrink-0 text-amber-600" />
+                    <span>{t[lang].autoProjectTitleHint} {pasteDocumentTitle}</span>
+                  </div>
+                )}
+
+                {pasteRows.length > 0 && (
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <h3 className="font-black text-slate-900 uppercase tracking-wide">
+                          {t[lang].pastePreviewTitle} ({pasteRows.length})
+                        </h3>
+                        <span className="text-emerald-700 font-bold">
+                          · {t[lang].pasteSummaryValid.replace('{valid}', String(validPasteRowsCount))}
+                        </span>
+                        {issuePasteRowsCount > 0 && (
+                          <span className="text-amber-700 font-bold">
+                            · {t[lang].pasteSummaryIssues.replace('{issues}', String(issuePasteRowsCount))}
+                          </span>
+                        )}
+                      </div>
+                      {invalidPasteRowsCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleRemoveInvalidPasteRows}
+                          className="text-xs font-bold text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 px-2.5 py-1 rounded-lg transition-colors"
+                        >
+                          {t[lang].pasteRemoveInvalid}
+                        </button>
+                      )}
+                    </div>
+
+                    {zeroWeightPasteRowsCount > 0 && (
+                      <div className="bg-slate-100 border border-slate-200 rounded-xl px-3.5 py-2 text-[11px] text-slate-700 font-semibold flex items-center gap-2">
+                        <Info size={14} className="shrink-0 text-slate-500" />
+                        <span>{t[lang].pasteNoWeightBanner}</span>
+                      </div>
+                    )}
+
+                    {/* Desktop Preview Table */}
+                    <div className="hidden sm:block border border-gray-200 rounded-xl overflow-x-auto bg-white">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-slate-50 border-b border-gray-200 text-[10px] uppercase font-black text-slate-500">
+                            <th className="py-2.5 px-2.5 w-8 text-center">#</th>
+                            <th className="py-2.5 px-2">{t[lang].type}</th>
+                            <th className="py-2.5 px-2">{t[lang].series}</th>
+                            <th className="py-2.5 px-2 text-right w-24">{t[lang].length}</th>
+                            <th className="py-2.5 px-2 text-right w-24">{t[lang].width}</th>
+                            <th className="py-2.5 px-2 text-right w-24">{t[lang].weight}</th>
+                            <th className="py-2.5 px-2 w-48">{t[lang].pasteStatusCol}</th>
+                            <th className="py-2.5 px-2 w-10"></th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-100">
+                          {pasteRows.map((row, idx) => {
+                            const diag = pasteRowDiagnostics[idx];
+                            const rowBg = diag?.invalidDim
+                              ? 'bg-red-50/70'
+                              : diag?.hasWarning
+                              ? 'bg-amber-50/60'
+                              : 'hover:bg-slate-50/70';
+                            return (
+                              <tr key={row.id} className={rowBg}>
+                                <td className="py-1.5 px-2 text-center font-mono text-[11px] text-slate-400 tabular-nums">
+                                  {idx + 1}
+                                </td>
+                                <td className="py-1.5 px-1.5">
+                                  <input
+                                    value={row.type}
+                                    onChange={e => handleUpdatePasteRow(row.id, 'type', e.target.value)}
+                                    className="w-full bg-white border border-gray-200 rounded px-2 py-1 text-xs font-bold outline-none focus:border-amber-500"
+                                  />
+                                </td>
+                                <td className="py-1.5 px-1.5">
+                                  <input
+                                    value={row.serialNumber}
+                                    onChange={e => handleUpdatePasteRow(row.id, 'serialNumber', e.target.value)}
+                                    className="w-full bg-white border border-gray-200 rounded px-2 py-1 text-xs font-mono outline-none focus:border-amber-500"
+                                  />
+                                </td>
+                                <td className="py-1.5 px-1.5">
+                                  <input
+                                    type="number"
+                                    value={row.length || ''}
+                                    onChange={e => handleUpdatePasteRow(row.id, 'length', Number(e.target.value))}
+                                    className={`w-full bg-white border rounded px-2 py-1 text-xs font-mono text-right tabular-nums outline-none focus:border-amber-500 ${row.length <= 0 ? 'border-red-400 bg-red-50' : 'border-gray-200'}`}
+                                  />
+                                </td>
+                                <td className="py-1.5 px-1.5">
+                                  <input
+                                    type="number"
+                                    value={row.width || ''}
+                                    onChange={e => handleUpdatePasteRow(row.id, 'width', Number(e.target.value))}
+                                    className={`w-full bg-white border rounded px-2 py-1 text-xs font-mono text-right tabular-nums outline-none focus:border-amber-500 ${row.width <= 0 ? 'border-red-400 bg-red-50' : 'border-gray-200'}`}
+                                  />
+                                </td>
+                                <td className="py-1.5 px-1.5">
+                                  <input
+                                    type="number"
+                                    placeholder="0"
+                                    value={row.weight || ''}
+                                    onChange={e => handleUpdatePasteRow(row.id, 'weight', Number(e.target.value))}
+                                    className="w-full bg-white border border-gray-200 rounded px-2 py-1 text-xs font-mono text-right tabular-nums outline-none focus:border-amber-500"
+                                  />
+                                </td>
+                                <td className="py-1.5 px-2">
+                                  <div className="space-y-1">
+                                    {diag?.hasWarning ? (
+                                      <div className={`flex items-center gap-1 text-[11px] font-bold leading-tight ${diag.invalidDim ? 'text-red-700' : 'text-amber-700'}`}>
+                                        <AlertTriangle size={12} className="shrink-0" />
+                                        <span>{diag.issues.join(' / ')}</span>
+                                      </div>
+                                    ) : (
+                                      <div className="flex items-center gap-1 text-[11px] font-bold text-emerald-700">
+                                        <CheckCircle2 size={12} className="shrink-0" />
+                                        <span>{t[lang].pasteReady}</span>
+                                        {diag?.noWeight && (
+                                          <span className="text-[10px] font-semibold text-slate-400">· 0 kg</span>
+                                        )}
+                                      </div>
+                                    )}
+                                    {row.height && row.height > 0 ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSwapPasteHeight(row.id)}
+                                        className="text-[10px] font-bold text-blue-600 hover:underline block"
+                                      >
+                                        {t[lang].scanSwapHeight.replace('{h}', String(row.height))}
+                                      </button>
+                                    ) : null}
+                                  </div>
+                                </td>
+                                <td className="py-1.5 px-1.5 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => setPasteRows(prev => prev.filter(r => r.id !== row.id))}
+                                    className="text-slate-400 hover:text-red-600 p-1 rounded"
+                                    aria-label={t[lang].delete}
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Mobile Editable Preview Cards */}
+                    <div className="sm:hidden space-y-2.5">
+                      {pasteRows.map((row, idx) => {
+                        const diag = pasteRowDiagnostics[idx];
+                        return (
+                          <div
+                            key={row.id}
+                            className={`border rounded-xl p-3 space-y-2 ${diag?.invalidDim ? 'bg-red-50/70 border-red-200' : diag?.hasWarning ? 'bg-amber-50/60 border-amber-200' : 'bg-white border-gray-200'}`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="font-mono text-[11px] font-bold text-slate-400">#{idx + 1}</span>
+                                {diag?.hasWarning ? (
+                                  <span className={`flex items-center gap-1 text-[11px] font-bold truncate ${diag.invalidDim ? 'text-red-700' : 'text-amber-700'}`}>
+                                    <AlertTriangle size={12} className="shrink-0" />
+                                    <span className="truncate">{diag.issues.join(' / ')}</span>
+                                  </span>
+                                ) : (
+                                  <span className="flex items-center gap-1 text-[11px] font-bold text-emerald-700">
+                                    <CheckCircle2 size={12} className="shrink-0" />
+                                    <span>{t[lang].pasteReady}</span>
+                                    {diag?.noWeight && (
+                                      <span className="text-[10px] font-semibold text-slate-400">· 0 kg</span>
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1">
+                                {row.height && row.height > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSwapPasteHeight(row.id)}
+                                    className="text-[10px] font-bold px-2 py-1 rounded bg-blue-50 text-blue-700 border border-blue-200"
+                                  >
+                                    H:{row.height}
+                                  </button>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  onClick={() => setPasteRows(prev => prev.filter(r => r.id !== row.id))}
+                                  className="min-h-[32px] min-w-[32px] flex items-center justify-center text-red-500 rounded-lg bg-white border border-gray-200"
+                                  aria-label={t[lang].delete}
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              <input
+                                placeholder={t[lang].type}
+                                value={row.type}
+                                onChange={e => handleUpdatePasteRow(row.id, 'type', e.target.value)}
+                                className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-bold outline-none focus:border-amber-500"
+                              />
+                              <input
+                                placeholder={t[lang].series}
+                                value={row.serialNumber}
+                                onChange={e => handleUpdatePasteRow(row.id, 'serialNumber', e.target.value)}
+                                className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-mono outline-none focus:border-amber-500"
+                              />
+                            </div>
+                            <div className="grid grid-cols-3 gap-2">
+                              <input
+                                type="number"
+                                placeholder={t[lang].length}
+                                value={row.length || ''}
+                                onChange={e => handleUpdatePasteRow(row.id, 'length', Number(e.target.value))}
+                                className={`w-full bg-white border rounded-lg px-2 py-1.5 text-xs font-mono outline-none focus:border-amber-500 ${row.length <= 0 ? 'border-red-400' : 'border-gray-200'}`}
+                              />
+                              <input
+                                type="number"
+                                placeholder={t[lang].width}
+                                value={row.width || ''}
+                                onChange={e => handleUpdatePasteRow(row.id, 'width', Number(e.target.value))}
+                                className={`w-full bg-white border rounded-lg px-2 py-1.5 text-xs font-mono outline-none focus:border-amber-500 ${row.width <= 0 ? 'border-red-400' : 'border-gray-200'}`}
+                              />
+                              <input
+                                type="number"
+                                placeholder="0"
+                                value={row.weight || ''}
+                                onChange={e => handleUpdatePasteRow(row.id, 'weight', Number(e.target.value))}
+                                className="w-full bg-white border border-gray-200 rounded-lg px-2 py-1.5 text-xs font-mono outline-none focus:border-amber-500"
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="px-4 py-3.5 sm:px-8 sm:py-5 bg-slate-50 border-t border-gray-100 flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3">
+                <span className="text-xs text-slate-600 font-bold">
+                  {t[lang].units}: {validPasteRowsCount} / {pasteRows.length}
+                </span>
                 <div className="flex gap-3 justify-end">
                   <button onClick={()=>setShowPasteModal(false)} className="min-h-[40px] px-4 text-sm font-bold text-slate-500">{t[lang].cancel}</button>
-                  <button disabled={!pasteValue.trim()} onClick={handlePasteData} className="min-h-[40px] bg-slate-900 text-white rounded-xl px-6 sm:px-10 py-2 text-sm font-bold disabled:opacity-50">{t[lang].importManifest}</button>
+                  <button
+                    disabled={validPasteRowsCount === 0}
+                    onClick={handlePasteData}
+                    className="min-h-[40px] bg-slate-900 hover:bg-slate-800 text-white rounded-xl px-6 sm:px-8 py-2 text-sm font-bold disabled:opacity-40 transition-colors"
+                  >
+                    {t[lang].importManifest} ({validPasteRowsCount})
+                  </button>
                 </div>
               </div>
             </motion.div>

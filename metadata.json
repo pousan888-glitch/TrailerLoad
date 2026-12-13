@@ -1,6 +1,10 @@
 {
   "name": "Trailer Load Optimizer",
   "description": "Calculate and visualize optimal cargo placement on trailers for Oil & Gas CCUs.",
-  "requestFramePermissions": [],
-  "majorCapabilities": []
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

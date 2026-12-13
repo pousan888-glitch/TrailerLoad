@@ -15,6 +15,11 @@ export function isBasketItem(item: Pick<CargoItem, 'type' | 'serialNumber'>): bo
   );
 }
 
+export function isToteTankItem(item: Pick<CargoItem, 'type'>): boolean {
+  const typeText = (item.type || '').toLowerCase();
+  return typeText.includes('tote');
+}
+
 export function isLooseToolItem(item: Pick<CargoItem, 'type' | 'length' | 'width'>): boolean {
   const typeText = (item.type || '').toLowerCase();
   if (
@@ -158,10 +163,19 @@ function findBestPosition(
   allowOverhang: boolean,
   allowLooseToolAlongsideBasket: boolean,
   trailerCapacity: number,
-  currentWeight: number
+  currentWeight: number,
+  maxToteTanksPerTrailer: number = 0
 ): { x: number; y: number; length: number; width: number } | null {
   const al = Math.max(item.length, item.width);
   const aw = Math.min(item.length, item.width);
+
+  // Enforce max Tote Tanks per trailer (weight/lashing safety limit)
+  if (maxToteTanksPerTrailer > 0 && isToteTankItem(item)) {
+    const toteCount = placedItems.filter(isToteTankItem).length;
+    if (toteCount >= maxToteTanksPerTrailer) {
+      return null;
+    }
+  }
 
   // Check weight capacity first
   if (currentWeight + (item.weight || 0) > trailerCapacity) {
@@ -427,7 +441,8 @@ function findBestFitCombination(
   allowOverhang: boolean,
   allowLooseToolAlongsideBasket: boolean,
   trailerCapacity: number,
-  baseWeight: number
+  baseWeight: number,
+  maxToteTanksPerTrailer: number = 0
 ): { items: CargoItem[]; placements: PlacedItem[] } {
   if (candidates.length === 0) return { items: [], placements: [] };
 
@@ -442,7 +457,8 @@ function findBestFitCombination(
         allowOverhang,
         allowLooseToolAlongsideBasket,
         trailerCapacity,
-        baseWeight
+        baseWeight,
+        maxToteTanksPerTrailer
       ) !== null
     )
     .sort((a, b) => getItemScore(b) - getItemScore(a));
@@ -470,7 +486,8 @@ function findBestFitCombination(
         allowOverhang,
         allowLooseToolAlongsideBasket,
         trailerCapacity,
-        simWeight
+        simWeight,
+        maxToteTanksPerTrailer
       );
       if (pos) {
         const placedItem: PlacedItem = {
@@ -536,7 +553,8 @@ function findBestFitCombination(
       allowOverhang,
       allowLooseToolAlongsideBasket,
       trailerCapacity,
-      curWeight
+      curWeight,
+      maxToteTanksPerTrailer
     );
 
     if (pos) {
@@ -579,7 +597,8 @@ export function packCargo(
   trailerLength: number = 1200,
   allowOverhang: boolean = false,
   trailerCapacity: number = 25000,
-  allowLooseToolAlongsideBasket: boolean = false
+  allowLooseToolAlongsideBasket: boolean = false,
+  maxToteTanksPerTrailer: number = 8
 ): TrailerPlan[] {
   const trailers: TrailerPlan[] = [];
   const unplaceableSet = new Set(
@@ -654,7 +673,8 @@ export function packCargo(
       allowOverhang,
       allowLooseToolAlongsideBasket,
       trailerCapacity,
-      currentWeight
+      currentWeight,
+      maxToteTanksPerTrailer
     );
 
     // Try ordering the chosen items heaviest-first toward the headboard (y = 0) for better CoG & SLB blocking
@@ -679,7 +699,8 @@ export function packCargo(
           allowOverhang,
           allowLooseToolAlongsideBasket,
           trailerCapacity,
-          simWeight
+          simWeight,
+          maxToteTanksPerTrailer
         );
         if (!pos) {
           allFit = false;
@@ -772,7 +793,8 @@ function compactEmptyTrailers(
   trailerLength: number,
   allowOverhang: boolean,
   trailerCapacity: number,
-  allowLooseToolAlongsideBasket: boolean
+  allowLooseToolAlongsideBasket: boolean,
+  maxToteTanksPerTrailer: number = 8
 ): CargoItem[] {
   const plans = packCargo(
     cargo,
@@ -780,7 +802,8 @@ function compactEmptyTrailers(
     trailerLength,
     allowOverhang,
     trailerCapacity,
-    allowLooseToolAlongsideBasket
+    allowLooseToolAlongsideBasket,
+    maxToteTanksPerTrailer
   );
   const nonEmptyPlans = plans.filter(p => p.items.length > 0);
   if (nonEmptyPlans.length === plans.length) return cargo;
@@ -808,7 +831,8 @@ export function repackTrailerSpace(
   allowOverhang: boolean,
   trailerCapacity: number,
   allowLooseToolAlongsideBasket: boolean,
-  movedOutFrom: Record<string, number[]> = {}
+  movedOutFrom: Record<string, number[]> = {},
+  maxToteTanksPerTrailer: number = 8
 ): { updatedCargo: CargoItem[]; movedCount: number; pulledItemIds: string[] } {
   const currentTrailers = packCargo(
     cargo,
@@ -816,7 +840,8 @@ export function repackTrailerSpace(
     trailerLength,
     allowOverhang,
     trailerCapacity,
-    allowLooseToolAlongsideBasket
+    allowLooseToolAlongsideBasket,
+    maxToteTanksPerTrailer
   );
 
   if (targetTrailerIndex < 0 || targetTrailerIndex >= currentTrailers.length) {
@@ -855,7 +880,8 @@ export function repackTrailerSpace(
     allowOverhang,
     allowLooseToolAlongsideBasket,
     trailerCapacity,
-    baseWeight
+    baseWeight,
+    maxToteTanksPerTrailer
   );
 
   const simulatedPlaced = [...alreadyPlacedOnTarget, ...nonLoosePlacements];
@@ -899,7 +925,8 @@ export function repackTrailerSpace(
     trailerLength,
     allowOverhang,
     trailerCapacity,
-    allowLooseToolAlongsideBasket
+    allowLooseToolAlongsideBasket,
+    maxToteTanksPerTrailer
   );
 
   return {
@@ -916,7 +943,8 @@ export function fillAllTrailerGaps(
   allowOverhang: boolean,
   trailerCapacity: number,
   allowLooseToolAlongsideBasket: boolean,
-  movedOutFrom: Record<string, number[]> = {}
+  movedOutFrom: Record<string, number[]> = {},
+  maxToteTanksPerTrailer: number = 8
 ): { updatedCargo: CargoItem[]; movedCount: number; pulledItemIds: string[] } {
   let workingCargo = [...cargo];
   let totalMoved = 0;
@@ -930,7 +958,8 @@ export function fillAllTrailerGaps(
       trailerLength,
       allowOverhang,
       trailerCapacity,
-      allowLooseToolAlongsideBasket
+      allowLooseToolAlongsideBasket,
+      maxToteTanksPerTrailer
     );
     if (tIdx >= plans.length - 1) break;
 
@@ -942,7 +971,8 @@ export function fillAllTrailerGaps(
       allowOverhang,
       trailerCapacity,
       allowLooseToolAlongsideBasket,
-      movedOutFrom
+      movedOutFrom,
+      maxToteTanksPerTrailer
     );
 
     if (movedCount > 0) {
