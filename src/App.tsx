@@ -14,7 +14,6 @@ import {
   Info,
   Maximize2,
   Box,
-  Printer,
   Download,
   Phone,
   User,
@@ -957,18 +956,6 @@ export default function App() {
     }
   };
 
-  const handlePrint = () => {
-    try {
-      if (cargo.length === 0) {
-        showNotice(t[lang].manifestEmpty);
-        return;
-      }
-      window.print();
-    } catch (err) {
-      console.error("Print failed:", err);
-    }
-  };
-
   const handleDownloadPDF = async () => {
     if (cargo.length === 0 || !reportRef.current) {
         showNotice(t[lang].inventoryEmpty);
@@ -1528,7 +1515,6 @@ export default function App() {
                   <RotateCcw size={15} /> {t[lang].resetAuto}
                 </button>
               )}
-              <button onClick={handlePrint} className="flex-1 sm:flex-none justify-center min-h-[42px] bg-white border border-gray-200 px-4 sm:px-5 py-2 rounded-lg text-xs sm:text-sm font-bold flex items-center gap-1.5 hover:bg-gray-50 whitespace-nowrap"><Printer size={16} /> {t[lang].print}</button>
               <button disabled={isExporting} onClick={handleDownloadPDF} className="flex-1 sm:flex-none justify-center min-h-[42px] bg-blue-600 text-white px-4 sm:px-5 py-2 rounded-lg text-xs sm:text-sm font-bold flex items-center gap-1.5 hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap">
                 {isExporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />} {t[lang].pdf}
               </button>
