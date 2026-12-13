@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   Truck, 
   RotateCcw, 
@@ -23,7 +23,11 @@ import {
   Loader2,
   Shield,
   RefreshCw,
-  AlertTriangle
+  AlertTriangle,
+  Menu,
+  X,
+  ZoomIn,
+  Minimize2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { GoogleGenAI } from "@google/genai";
@@ -66,8 +70,32 @@ export default function App() {
     overhangViolation: boolean;
   } | null>(null);
   const [dragResetNonce, setDragResetNonce] = useState<Record<string, number>>({});
+  const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
+  const [isMobileZoomed, setIsMobileZoomed] = useState(false);
+  const [viewportWidth, setViewportWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1280));
   const [lang, setLang] = useState<Language>('th');
   const t = translations;
+
+  useEffect(() => {
+    const handleResize = () => {
+      setViewportWidth(window.innerWidth);
+      if (window.innerWidth >= 1024) {
+        setIsMobileDrawerOpen(false);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  const isMobileOrTablet = viewportWidth < 1024;
+  const fitDeckScale = useMemo(() => {
+    if (!isMobileOrTablet) return 0.8;
+    const availablePx = Math.max(250, viewportWidth - 68);
+    const effectiveTrailerCm = trailerLength + (allowOverhang ? 150 : 0);
+    return Math.min(0.8, Math.max(0.2, availablePx / effectiveTrailerCm));
+  }, [isMobileOrTablet, viewportWidth, trailerLength, allowOverhang]);
+
+  const activeDeckScale = isExporting ? 0.8 : (isMobileOrTablet && !isMobileZoomed ? fitDeckScale : 0.8);
 
   const showNotice = (msg: string) => {
     setRepackNotice(msg);
@@ -385,7 +413,7 @@ Keep the technical terminology accurate but the explanation clear for field oper
   const handlePrint = () => {
     try {
       if (cargo.length === 0) {
-        alert(t[lang].manifestEmpty);
+        showNotice(t[lang].manifestEmpty);
         return;
       }
       window.print();
@@ -396,7 +424,7 @@ Keep the technical terminology accurate but the explanation clear for field oper
 
   const handleDownloadPDF = async () => {
     if (cargo.length === 0 || !reportRef.current) {
-        alert(t[lang].inventoryEmpty);
+        showNotice(t[lang].inventoryEmpty);
         return;
     }
 
@@ -584,6 +612,8 @@ Keep the technical terminology accurate but the explanation clear for field oper
             for (let j = 0; j < allElements.length; j++) {
               const subEl = allElements[j] as HTMLElement;
               if (subEl.classList.contains('no-print')) subEl.style.display = 'none';
+              if (subEl.classList.contains('pdf-desktop-table')) subEl.style.display = 'block';
+              if (subEl.classList.contains('pdf-mobile-list')) subEl.style.display = 'none';
               if (subEl.classList.contains('print:flex')) {
                 subEl.style.display = 'flex';
                 subEl.style.fontSize = '12px';
@@ -668,32 +698,77 @@ Keep the technical terminology accurate but the explanation clear for field oper
       pdf.save(`${projectName.replace(/\s+/g, '_')}_LOAD_PLAN.pdf`);
     } catch (error: any) {
       console.error('PDF Export Error:', error);
-      alert('PDF Error: ' + error.message);
+      showNotice('PDF Error: ' + error.message);
     } finally {
       setIsExporting(false);
     }
   };
 
   return (
-    <div className="h-screen w-full flex overflow-hidden bg-[#F0F2F5]">
-      <aside className={`sidebar flex flex-col shrink-0 text-white/90 transition-all duration-500 relative border-r border-white/5 z-50 no-print ${isSidebarCollapsed ? 'w-16' : 'w-[320px]'}`}>
+    <div className="min-h-screen lg:h-screen w-full flex flex-col lg:flex-row overflow-x-hidden lg:overflow-hidden bg-[#F0F2F5]">
+      {/* Mobile Compact Top Navigation Bar */}
+      <div className="lg:hidden sticky top-0 z-40 bg-slate-900 text-white px-3 py-2 flex items-center justify-between border-b border-white/10 shadow-md no-print">
+        <button
+          onClick={() => setIsMobileDrawerOpen(true)}
+          className="min-h-[40px] px-3 rounded-lg bg-slate-800 border border-slate-700 flex items-center gap-2 text-xs font-bold active:scale-95 transition-transform"
+        >
+          <Menu size={16} className="text-amber-400" />
+          <span>{t[lang].menuManifest}</span>
+          {cargo.length > 0 && (
+            <span className="bg-amber-500 text-slate-900 px-1.5 py-0.5 rounded text-[10px] font-black">
+              {cargo.length}
+            </span>
+          )}
+        </button>
+
+        <div className="flex items-center gap-2">
+          <div className="w-7 h-7 bg-amber-500 rounded flex items-center justify-center font-black text-slate-900 text-xs">TL</div>
+          <span className="font-bold text-sm tracking-tight hidden sm:inline">TrailerLoad Elite</span>
+        </div>
+
+        <div className="flex gap-1 bg-slate-800 p-0.5 rounded-lg border border-slate-700">
+          <button onClick={() => setLang('en')} className={`min-h-[32px] px-2.5 text-[10px] font-black rounded ${lang === 'en' ? 'bg-amber-500 text-slate-900' : 'text-white/50'}`}>EN</button>
+          <button onClick={() => setLang('th')} className={`min-h-[32px] px-2.5 text-[10px] font-black rounded ${lang === 'th' ? 'bg-amber-500 text-slate-900' : 'text-white/50'}`}>TH</button>
+        </div>
+      </div>
+
+      {/* Mobile Drawer Backdrop */}
+      {isMobileDrawerOpen && (
+        <div
+          onClick={() => setIsMobileDrawerOpen(false)}
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-[70] lg:hidden no-print"
+        />
+      )}
+
+      <aside
+        className={`sidebar flex flex-col shrink-0 text-white/90 transition-all duration-300 border-r border-white/5 no-print
+          fixed inset-y-0 left-0 z-[80] w-[86vw] max-w-[340px] ${isMobileDrawerOpen ? 'translate-x-0' : '-translate-x-full'}
+          lg:static lg:translate-x-0 lg:z-50 ${isSidebarCollapsed ? 'lg:w-16' : 'lg:w-[320px]'}`}
+      >
         <button 
           onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
-          className="absolute -right-3 top-10 w-6 h-6 bg-amber-500 rounded-full flex items-center justify-center text-slate-900 shadow-xl z-50 border-2 border-white"
+          className="hidden lg:flex absolute -right-3 top-10 w-6 h-6 bg-amber-500 rounded-full items-center justify-center text-slate-900 shadow-xl z-50 border-2 border-white"
         >
           {isSidebarCollapsed ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
         </button>
 
-        <div className={`flex flex-col h-full ${isSidebarCollapsed ? 'items-center py-6' : 'p-6'}`}>
+        <div className={`flex flex-col h-full overflow-hidden ${isSidebarCollapsed ? 'lg:items-center lg:py-6 p-4 sm:p-5' : 'p-4 sm:p-6'}`}>
           <div className="flex justify-between items-center mb-4 no-print">
              <div className="flex gap-1 bg-slate-800 p-0.5 rounded-lg border border-slate-700">
                 <button onClick={() => setLang('en')} className={`px-2 py-1 text-[9px] font-black rounded ${lang === 'en' ? 'bg-amber-500 text-slate-900' : 'text-white/40'}`}>EN</button>
                 <button onClick={() => setLang('th')} className={`px-2 py-1 text-[9px] font-black rounded ${lang === 'th' ? 'bg-amber-500 text-slate-900' : 'text-white/40'}`}>TH</button>
              </div>
+             <button
+               onClick={() => setIsMobileDrawerOpen(false)}
+               className="lg:hidden min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg bg-slate-800 border border-slate-700 text-white/80 hover:text-white"
+               aria-label="Close menu"
+             >
+               <X size={18} />
+             </button>
           </div>
-          <div className={`flex items-center gap-3 mb-8 ${isSidebarCollapsed ? 'opacity-0 h-0' : 'opacity-100'}`}>
-            <div className="w-10 h-10 bg-amber-500 rounded flex items-center justify-center font-black text-slate-900">TL</div>
-            {!isSidebarCollapsed && (
+          <div className={`flex items-center gap-3 mb-6 lg:mb-8 ${isSidebarCollapsed ? 'lg:opacity-0 lg:h-0 lg:mb-0' : 'opacity-100'}`}>
+            <div className="w-10 h-10 bg-amber-500 rounded flex items-center justify-center font-black text-slate-900 shrink-0">TL</div>
+            {(!isSidebarCollapsed || isMobileOrTablet) && (
               <div>
                 <h1 className="font-bold text-lg leading-tight">TrailerLoad Elite</h1>
                 <span className="text-[10px] text-white/40 uppercase font-bold">{t[lang].engineeringEdition}</span>
@@ -701,7 +776,7 @@ Keep the technical terminology accurate but the explanation clear for field oper
             )}
           </div>
 
-          <div className={`flex-1 overflow-y-auto space-y-6 scrollbar-hide ${isSidebarCollapsed ? 'hidden' : 'block'}`}>
+          <div className={`flex-1 overflow-y-auto space-y-6 scrollbar-hide ${isSidebarCollapsed ? 'lg:hidden block' : 'block'}`}>
              <section className="space-y-4">
                 <h3 className="text-[10px] text-white/40 uppercase font-bold">{t[lang].projectInformation}</h3>
                 <input 
@@ -731,7 +806,13 @@ Keep the technical terminology accurate but the explanation clear for field oper
 
              <section className="space-y-3">
                 <h3 className="text-[10px] text-white/40 uppercase font-bold">{t[lang].manageManifest}</h3>
-                <button onClick={() => setShowPasteModal(true)} className="w-full bg-slate-800 border border-slate-700 hover:border-amber-500 rounded py-2.5 text-xs font-bold flex items-center justify-center gap-2">
+                <button
+                  onClick={() => {
+                    setShowPasteModal(true);
+                    setIsMobileDrawerOpen(false);
+                  }}
+                  className="w-full bg-slate-800 border border-slate-700 hover:border-amber-500 rounded py-2.5 text-xs font-bold flex items-center justify-center gap-2 min-h-[42px]"
+                >
                   <FileText size={14} className="text-amber-500" /> {t[lang].importExcel}
                 </button>
              </section>
@@ -745,15 +826,15 @@ Keep the technical terminology accurate but the explanation clear for field oper
                   <input type="number" placeholder={t[lang].width} className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm outline-none focus:border-amber-500" value={newItem.width || ''} onChange={e => setNewItem({...newItem, width: Number(e.target.value)})} />
                 </div>
                 <input type="number" placeholder={t[lang].weight} className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm outline-none focus:border-amber-500" value={newItem.weight || ''} onChange={e => setNewItem({...newItem, weight: Number(e.target.value)})} />
-                <button onClick={handleAddItem} className="w-full bg-amber-500 hover:bg-amber-400 text-slate-900 font-bold py-2.5 rounded text-sm transition-all">{t[lang].addToManifest}</button>
+                <button onClick={handleAddItem} className="w-full bg-amber-500 hover:bg-amber-400 text-slate-900 font-bold py-2.5 rounded text-sm transition-all min-h-[42px]">{t[lang].addToManifest}</button>
              </section>
 
-             <section className="flex-1 overflow-hidden flex flex-col min-h-[200px]">
+             <section className="lg:flex-1 lg:overflow-hidden flex flex-col lg:min-h-[200px]">
                 <div className="flex justify-between items-center mb-4">
                   <h3 className="text-[10px] text-white/40 uppercase font-bold">{t[lang].loadlist} ({cargo.length})</h3>
-                  <button onClick={handleClearAll} className="text-[10px] text-white font-bold uppercase px-3 py-1 rounded bg-[#a05b19] hover:bg-[#8a4e15] shadow-lg transition-all">{t[lang].clearAll}</button>
+                  <button onClick={handleClearAll} className="text-[10px] text-white font-bold uppercase px-3 py-1.5 rounded bg-[#a05b19] hover:bg-[#8a4e15] shadow-lg transition-all">{t[lang].clearAll}</button>
                 </div>
-                <div className="space-y-6 overflow-y-auto flex-1 pr-2 scrollbar-hide">
+                <div className="space-y-6 lg:overflow-y-auto lg:flex-1 pr-1 lg:pr-2 scrollbar-hide">
                   {trailers.map((trailer, tIdx) => (
                     <div 
                       key={trailer.id || tIdx} 
@@ -769,11 +850,11 @@ Keep the technical terminology accurate but the explanation clear for field oper
                         {trailer.items.map(item => (
                     <motion.div 
                       key={item.id} 
-                      drag
+                      drag={!isMobileOrTablet}
                       dragSnapToOrigin
                       onDragStart={() => setDraggedItemId(item.id)}
                       onDragEnd={(e, info) => handleSidebarItemDragEnd(item.id, e, info)}
-                      className={`rounded-lg p-2.5 border flex justify-between items-center group cursor-grab active:cursor-grabbing z-[60] transition-colors ${draggedItemId === item.id ? 'bg-amber-500/30 border-amber-500 scale-105 shadow-xl ring-2 ring-amber-500/50' : 'bg-slate-800/80 border-slate-700 shadow-sm'}`}
+                      className={`rounded-lg p-2.5 border flex justify-between items-center group lg:cursor-grab lg:active:cursor-grabbing z-[60] transition-colors ${draggedItemId === item.id ? 'bg-amber-500/30 border-amber-500 scale-105 shadow-xl ring-2 ring-amber-500/50' : 'bg-slate-800/80 border-slate-700 shadow-sm'}`}
                     >
                       <div className="min-w-0 pr-2 pointer-events-none">
                         <div className="flex items-center gap-1.5 mb-0.5">
@@ -782,8 +863,8 @@ Keep the technical terminology accurate but the explanation clear for field oper
                         </div>
                         <p className="text-[9px] text-white/50 leading-tight font-mono tracking-tighter">{item.serialNumber} • {item.length}x{item.width}cm • {item.weight}kg</p>
                       </div>
-                      <button onClick={() => handleRemoveItem(item.id)} className="opacity-0 group-hover:opacity-100 bg-red-500/20 text-red-400 hover:bg-red-500 hover:text-white p-1 rounded transition-all relative z-10">
-                        <Trash2 size={10} />
+                      <button onClick={() => handleRemoveItem(item.id)} className="opacity-100 lg:opacity-0 lg:group-hover:opacity-100 bg-red-500/20 text-red-400 hover:bg-red-500 hover:text-white p-2 lg:p-1 rounded transition-all relative z-10 shrink-0" aria-label={t[lang].delete}>
+                        <Trash2 size={12} className="lg:w-2.5 lg:h-2.5" />
                       </button>
                     </motion.div>
                         ))}
@@ -799,58 +880,58 @@ Keep the technical terminology accurate but the explanation clear for field oper
         </div>
 
         {isSidebarCollapsed && (
-          <div className="mt-auto p-4 flex flex-col gap-4 items-center border-t border-white/5">
+          <div className="hidden lg:flex mt-auto p-4 flex-col gap-4 items-center border-t border-white/5">
              <button onClick={() => setShowPasteModal(true)} className="text-white/40 hover:text-white"><FileText size={20} /></button>
              <button onClick={handleClearAll} className="text-white/40 hover:text-red-400"><RotateCcw size={20} /></button>
           </div>
         )}
       </aside>
 
-      <main className="flex-1 flex flex-col bg-[#F0F2F5] p-8 overflow-y-auto">
-        <header className="flex justify-between items-end mb-8">
-           <div>
-              <p className="text-[11px] text-gray-500 uppercase tracking-widest font-bold mb-1">{t[lang].projectName} {projectName.toUpperCase()}</p>
-              <h2 className="text-3xl font-black text-slate-900 flex items-center gap-4">
-                {t[lang].deckMasterPlan}
-                <div className="flex items-center gap-2 bg-white rounded-lg border border-gray-200 p-1 px-3 shadow-sm">
-                   <div className="flex flex-col items-center">
+      <main className="flex-1 flex flex-col bg-[#F0F2F5] px-3 py-4 sm:p-6 lg:p-8 lg:overflow-y-auto min-w-0">
+        <header className="flex flex-col xl:flex-row xl:justify-between xl:items-end gap-4 mb-5 lg:mb-8">
+           <div className="min-w-0">
+              <p className="text-[11px] text-gray-500 uppercase tracking-widest font-bold mb-1 truncate">{t[lang].projectName} {projectName.toUpperCase()}</p>
+              <div className="flex flex-col lg:flex-row lg:items-center gap-3 lg:gap-4">
+                <h2 className="text-2xl sm:text-3xl font-black text-slate-900 leading-tight">{t[lang].deckMasterPlan}</h2>
+                <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-2 bg-white rounded-xl border border-gray-200 p-2 sm:px-3 shadow-sm w-full xl:w-auto">
+                   <div className="flex flex-col items-center py-0.5">
                      <span className="text-[9px] text-gray-400 font-bold uppercase">{t[lang].length.split(' ')[0]}</span>
-                     <input type="number" value={trailerLength} onChange={(e) => setTrailerLength(Number(e.target.value))} className="bg-transparent font-mono text-sm font-black w-14 text-center outline-none" />
+                     <input type="number" value={trailerLength} onChange={(e) => setTrailerLength(Number(e.target.value))} className="bg-transparent font-mono text-sm font-black w-full sm:w-14 text-center outline-none" />
                    </div>
-                   <div className="w-px h-6 bg-gray-100 mx-1"></div>
-                   <div className="flex flex-col items-center">
+                   <div className="hidden sm:block w-px h-6 bg-gray-100 mx-1"></div>
+                   <div className="flex flex-col items-center py-0.5 border-x border-gray-100 sm:border-x-0">
                      <span className="text-[9px] text-gray-400 font-bold uppercase">{t[lang].width.split(' ')[0]}</span>
-                     <input type="number" value={trailerWidth} onChange={(e) => setTrailerWidth(Number(e.target.value))} className="bg-transparent font-mono text-sm font-black w-10 text-center outline-none" />
+                     <input type="number" value={trailerWidth} onChange={(e) => setTrailerWidth(Number(e.target.value))} className="bg-transparent font-mono text-sm font-black w-full sm:w-12 text-center outline-none" />
                    </div>
-                   <div className="w-px h-6 bg-gray-100 mx-1"></div>
-                   <div className="flex flex-col items-center">
+                   <div className="hidden sm:block w-px h-6 bg-gray-100 mx-1"></div>
+                   <div className="flex flex-col items-center py-0.5">
                      <span className="text-[9px] text-gray-400 font-bold uppercase">SWL (kg)</span>
-                     <input type="number" value={trailerCapacity} onChange={(e) => setTrailerCapacity(Number(e.target.value))} className="bg-transparent font-mono text-sm font-black w-16 text-center outline-none" />
+                     <input type="number" value={trailerCapacity} onChange={(e) => setTrailerCapacity(Number(e.target.value))} className="bg-transparent font-mono text-sm font-black w-full sm:w-16 text-center outline-none" />
                    </div>
-                   <div className="w-px h-6 bg-gray-100 mx-1"></div>
+                   <div className="hidden sm:block w-px h-6 bg-gray-100 mx-1"></div>
                    <button 
                      onClick={() => setAllowOverhang(!allowOverhang)}
-                     className={`flex flex-col items-center px-2 py-1 rounded transition-colors ${allowOverhang ? 'bg-amber-50' : 'bg-gray-50'}`}
+                     className={`col-span-3 sm:col-span-1 flex sm:flex-col items-center justify-between sm:justify-center px-3 sm:px-2 py-1.5 sm:py-1 rounded-lg transition-colors border sm:border-0 ${allowOverhang ? 'bg-amber-50 border-amber-200' : 'bg-gray-50 border-gray-100'}`}
                    >
-                     <span className="text-[8px] text-gray-400 font-bold uppercase">{t[lang].overhang}</span>
-                     <span className={`text-[10px] font-black ${allowOverhang ? 'text-amber-600' : 'text-gray-400'}`}>{allowOverhang ? '1.5M / 70% / 3" GAP' : 'OFF'}</span>
+                     <span className="text-[9px] sm:text-[8px] text-gray-500 font-bold uppercase">{t[lang].overhang}</span>
+                     <span className={`text-[10px] font-black whitespace-nowrap ${allowOverhang ? 'text-amber-600' : 'text-gray-400'}`}>{allowOverhang ? '1.5M / 70% / 3" GAP' : 'OFF'}</span>
                    </button>
-                   <div className="w-px h-6 bg-gray-100 mx-1"></div>
+                   <div className="hidden sm:block w-px h-6 bg-gray-100 mx-1"></div>
                    <button 
                      onClick={() => setAllowLooseToolAlongsideBasket(!allowLooseToolAlongsideBasket)}
-                     className={`flex flex-col items-center px-2 py-1 rounded transition-colors ${allowLooseToolAlongsideBasket ? 'bg-blue-50' : 'bg-gray-50'}`}
+                     className={`col-span-3 sm:col-span-1 flex sm:flex-col items-center justify-between sm:justify-center px-3 sm:px-2 py-1.5 sm:py-1 rounded-lg transition-colors border sm:border-0 ${allowLooseToolAlongsideBasket ? 'bg-blue-50 border-blue-200' : 'bg-gray-50 border-gray-100'}`}
                    >
-                     <span className="text-[8px] text-gray-400 font-bold uppercase">{t[lang].alongsideBasket}</span>
+                     <span className="text-[9px] sm:text-[8px] text-gray-500 font-bold uppercase">{t[lang].alongsideBasket}</span>
                      <span className={`text-[10px] font-black ${allowLooseToolAlongsideBasket ? 'text-blue-600' : 'text-gray-400'}`}>{allowLooseToolAlongsideBasket ? 'ON' : 'OFF'}</span>
                    </button>
                 </div>
-              </h2>
+              </div>
            </div>
-           <div className="flex gap-2.5 no-print items-center">
+           <div className="flex flex-wrap gap-2 no-print items-center w-full xl:w-auto">
               {trailers.length > 1 && (
                 <button
                   onClick={handleRepackAll}
-                  className="bg-amber-500 hover:bg-amber-400 text-slate-900 px-4 py-2.5 rounded-lg text-sm font-black flex items-center gap-2 shadow-sm transition-all"
+                  className="flex-1 sm:flex-none justify-center min-h-[42px] bg-amber-500 hover:bg-amber-400 text-slate-900 px-3.5 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-black flex items-center gap-1.5 shadow-sm transition-all whitespace-nowrap"
                 >
                   <RefreshCw size={15} /> {t[lang].repackAll}
                 </button>
@@ -859,19 +940,19 @@ Keep the technical terminology accurate but the explanation clear for field oper
                 <button
                   onClick={handleResetAutoOptimize}
                   title={t[lang].resetAuto}
-                  className="bg-white border border-gray-200 hover:border-amber-400 hover:bg-amber-50 text-slate-700 px-3.5 py-2.5 rounded-lg text-sm font-bold flex items-center gap-1.5 transition-all"
+                  className="flex-1 sm:flex-none justify-center min-h-[42px] bg-white border border-gray-200 hover:border-amber-400 hover:bg-amber-50 text-slate-700 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-all whitespace-nowrap"
                 >
                   <RotateCcw size={15} /> {t[lang].resetAuto}
                 </button>
               )}
-              <button onClick={handlePrint} className="bg-white border border-gray-200 px-5 py-2.5 rounded-lg text-sm font-bold flex items-center gap-2 hover:bg-gray-50"><Printer size={16} /> {t[lang].print}</button>
-              <button disabled={isExporting} onClick={handleDownloadPDF} className="bg-blue-600 text-white px-5 py-2.5 rounded-lg text-sm font-bold flex items-center gap-2 hover:bg-blue-700 disabled:opacity-50">
+              <button onClick={handlePrint} className="flex-1 sm:flex-none justify-center min-h-[42px] bg-white border border-gray-200 px-4 sm:px-5 py-2 rounded-lg text-xs sm:text-sm font-bold flex items-center gap-1.5 hover:bg-gray-50 whitespace-nowrap"><Printer size={16} /> {t[lang].print}</button>
+              <button disabled={isExporting} onClick={handleDownloadPDF} className="flex-1 sm:flex-none justify-center min-h-[42px] bg-blue-600 text-white px-4 sm:px-5 py-2 rounded-lg text-xs sm:text-sm font-bold flex items-center gap-1.5 hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap">
                 {isExporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />} {t[lang].pdf}
               </button>
            </div>
         </header>
 
-        <div ref={reportRef} className="flex-1 space-y-8 p-1 sm:p-4 md:p-8 bg-[#F0F2F5]">
+        <div ref={reportRef} className="flex-1 space-y-5 sm:space-y-8 p-0 sm:p-2 lg:p-4 bg-[#F0F2F5] min-w-0">
           <div className="hidden print:block mb-8 border-b-2 border-slate-900 pb-4">
              <div className="flex justify-between items-start">
                <div>
@@ -954,16 +1035,16 @@ Keep the technical terminology accurate but the explanation clear for field oper
               (weightMetrics.is6050Violated || weightMetrics.isTailHeavy || weightMetrics.isLateralOffCenter);
             return (
               <div key={trailer.id} data-trailer-id={trailer.id} className={`trailer-card bg-white rounded-2xl border transition-all overflow-hidden flex flex-col ${draggedItemId ? 'ring-2 ring-amber-500/10 border-amber-200 shadow-amber-900/5' : 'border-gray-200 shadow-xl'}`}>
-                <div className="px-8 py-5 border-b border-gray-100 flex items-center justify-between">
-                   <div className="flex items-center gap-4 grow">
-                      <div className="w-12 h-12 bg-slate-50 border border-gray-100 rounded-xl flex items-center justify-center text-slate-400"><Truck size={24} /></div>
-                      <div className="flex-1">
-                         <div className="flex items-center mb-1">
-                            <h4 className="font-black text-slate-900 mr-8">{t[lang].trailer} {tIdx + 1}</h4>
-                            <div className="flex items-center gap-4 no-print flex-1">
-                               <input placeholder={t[lang].license} className="bg-slate-50 border p-1 px-2 rounded text-[10px] w-32" value={meta.license} onChange={e => updateMeta('license', e.target.value)} />
-                               <input placeholder={t[lang].driver} className="bg-slate-50 border p-1 px-2 rounded text-[10px] w-32" value={meta.driverName} onChange={e => updateMeta('driverName', e.target.value)} />
-                               <input placeholder={t[lang].phone} className="bg-slate-50 border p-1 px-2 rounded text-[10px] w-32" value={meta.driverPhone} onChange={e => updateMeta('driverPhone', e.target.value)} />
+                <div className="px-4 py-4 sm:px-6 lg:px-8 lg:py-5 border-b border-gray-100 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                   <div className="flex items-start sm:items-center gap-3 sm:gap-4 grow min-w-0">
+                      <div className="w-10 h-10 sm:w-12 sm:h-12 bg-slate-50 border border-gray-100 rounded-xl flex items-center justify-center text-slate-400 shrink-0"><Truck size={20} className="sm:w-6 sm:h-6" /></div>
+                      <div className="flex-1 min-w-0">
+                         <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 mb-2">
+                            <h4 className="font-black text-slate-900 text-base sm:text-lg shrink-0">{t[lang].trailer} {tIdx + 1}</h4>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 no-print flex-1 max-w-md">
+                               <input placeholder={t[lang].license} className="bg-slate-50 border border-gray-200 p-1.5 px-2.5 rounded text-xs w-full min-h-[34px]" value={meta.license} onChange={e => updateMeta('license', e.target.value)} />
+                               <input placeholder={t[lang].driver} className="bg-slate-50 border border-gray-200 p-1.5 px-2.5 rounded text-xs w-full min-h-[34px]" value={meta.driverName} onChange={e => updateMeta('driverName', e.target.value)} />
+                               <input placeholder={t[lang].phone} className="bg-slate-50 border border-gray-200 p-1.5 px-2.5 rounded text-xs w-full min-h-[34px]" value={meta.driverPhone} onChange={e => updateMeta('driverPhone', e.target.value)} />
                             </div>
                          </div>
                          <div className="hidden print:flex gap-4 text-[10px] text-slate-700 font-bold mb-1.5 p-1.5 bg-slate-50 rounded border border-slate-100">
@@ -971,10 +1052,10 @@ Keep the technical terminology accurate but the explanation clear for field oper
                            <div className="flex items-center gap-1"><span className="text-slate-400">{t[lang].driverLabel}</span> {meta.driverName || '-'}</div>
                            <div className="flex items-center gap-1"><span className="text-slate-400">{t[lang].phoneLabel}</span> {meta.driverPhone || '-'}</div>
                          </div>
-                         <div className="text-[10px] text-slate-500 font-bold flex flex-wrap gap-x-3 gap-y-1.5 items-center">
-                            <span className="flex items-center gap-1"><Box size={10} className="text-slate-400" /> {trailer.items.length} {t[lang].units}</span>
-                            <span className="trailer-bed-size-badge text-slate-900 bg-slate-100 px-2.5 py-0.5 rounded border border-slate-200 font-black inline-block align-middle text-center">{trailer.width}x{trailer.length} cm {t[lang].bed}</span>
-                            <span className="flex items-center gap-1"><Hash size={10} className="text-slate-400" /> {t[lang].payload}: {trailer.totalWeight} / {trailer.capacity} kg</span>
+                         <div className="text-[10px] sm:text-[11px] text-slate-500 font-bold flex flex-wrap gap-x-2.5 gap-y-1.5 items-center">
+                            <span className="flex items-center gap-1"><Box size={11} className="text-slate-400" /> {trailer.items.length} {t[lang].units}</span>
+                            <span className="trailer-bed-size-badge text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 font-black inline-block align-middle text-center">{trailer.width}x{trailer.length} cm {t[lang].bed}</span>
+                            <span className="flex items-center gap-1"><Hash size={11} className="text-slate-400" /> {t[lang].payload}: {trailer.totalWeight} / {trailer.capacity} kg</span>
                             {weightMetrics.totalWeight > 0 && (
                               <>
                                 <span
@@ -1008,37 +1089,70 @@ Keep the technical terminology accurate but the explanation clear for field oper
                          </div>
                       </div>
                    </div>
-                   <div className="flex items-center gap-4">
-                      {tIdx < trailers.length - 1 && (
+                   <div className="flex items-center justify-between lg:justify-end gap-3 sm:gap-4 w-full lg:w-auto pt-3 lg:pt-0 border-t lg:border-t-0 border-gray-100 shrink-0">
+                      {tIdx < trailers.length - 1 ? (
                         <button
                           onClick={() => handleRepackTrailer(tIdx)}
-                          className="no-print bg-amber-50 hover:bg-amber-500 text-amber-700 hover:text-slate-900 border border-amber-200 px-3 py-1.5 rounded-lg text-[11px] font-black flex items-center gap-1.5 transition-all shadow-xs"
+                          className="no-print min-h-[38px] bg-amber-50 hover:bg-amber-500 text-amber-700 hover:text-slate-900 border border-amber-200 px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition-all shadow-xs"
                         >
-                          <RefreshCw size={12} /> {t[lang].repackTrailer}
+                          <RefreshCw size={13} /> {t[lang].repackTrailer}
                         </button>
-                      )}
+                      ) : <span className="lg:hidden" />}
                       <div className="text-right">
                          <p className="text-[10px] text-gray-400 font-bold uppercase">Efficiency: <span className="text-blue-600">{trailer.fillPercentage.toFixed(1)}%</span></p>
-                         <div className="w-32 h-2 bg-gray-100 rounded-full mt-1 overflow-hidden"><div className="h-full bg-blue-500" style={{width:`${trailer.fillPercentage}%`}}/></div>
+                         <div className="w-28 sm:w-32 h-2 bg-gray-100 rounded-full mt-1 overflow-hidden"><div className="h-full bg-blue-500" style={{width:`${trailer.fillPercentage}%`}}/></div>
                       </div>
                    </div>
                 </div>
 
-                <div className="p-8 flex items-center justify-center bg-slate-900/5 relative group overflow-x-auto min-h-[400px]">
-                  <div className="relative" style={{width: `${trailer.length*0.8}px`}}>
+                {/* Mobile Deck Zoom Control */}
+                <div className="lg:hidden no-print flex items-center justify-between px-4 py-2 bg-slate-900/5 border-b border-gray-100">
+                  <span className="text-[11px] font-bold text-slate-500">
+                    {trailer.length} × {trailer.width} cm
+                  </span>
+                  <button
+                    onClick={() => setIsMobileZoomed(z => !z)}
+                    className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white border border-gray-200 text-slate-700 text-[11px] font-bold flex items-center gap-1.5 shadow-2xs"
+                  >
+                    {isMobileZoomed ? <Minimize2 size={13} /> : <ZoomIn size={13} />}
+                    {isMobileZoomed ? t[lang].fitDeck : t[lang].zoomDeck}
+                  </button>
+                </div>
+
+                <div className={`px-3 pt-10 pb-10 sm:p-8 flex items-center ${isMobileOrTablet && !isMobileZoomed ? 'justify-start sm:justify-center overflow-x-hidden' : 'justify-start xl:justify-center overflow-x-auto'} bg-slate-900/5 relative group min-h-[160px] sm:min-h-[300px] lg:min-h-[400px]`}>
+                  <div className="relative shrink-0" style={{width: `${trailer.length * activeDeckScale}px`}}>
                     {/* Ruler / Meter Markers - Moved outside of trailer-bed to prevent clipping when allowOverhang is false */}
-                    <div className="absolute -top-7 left-0 flex w-full">
-                      {Array.from({ length: Math.floor(trailer.length / 100) + 1 }).map((_, idx) => (
-                        <div key={idx} className="absolute flex flex-col items-center" style={{ left: `${idx * 100 * 0.8}px` }}>
-                          <span className="text-[9px] font-black text-slate-500 leading-none mb-1">{idx}M</span>
-                          <div className="w-px h-2.5 bg-slate-500/40"></div>
-                          {idx > 0 && <div className="absolute top-4 w-px h-1 bg-slate-500/10" style={{ left: '-40px' }}></div>}
-                        </div>
-                      ))}
+                    <div className="absolute -top-6 sm:-top-7 left-0 flex w-full">
+                      {Array.from({ length: Math.floor(trailer.length / 100) + 1 }).map((_, idx) => {
+                        const showLabel = activeDeckScale >= 0.42 || idx % 2 === 0;
+                        return (
+                          <div key={idx} className="absolute flex flex-col items-center" style={{ left: `${idx * 100 * activeDeckScale}px` }}>
+                            {showLabel && (
+                              <span className="text-[8px] sm:text-[9px] font-black text-slate-500 leading-none mb-1 whitespace-nowrap">
+                                {idx}M
+                              </span>
+                            )}
+                            <div className={`w-px bg-slate-500/40 ${showLabel ? 'h-2 sm:h-2.5' : 'h-1.5 mt-3'}`}></div>
+                          </div>
+                        );
+                      })}
                     </div>
                     
-                    <div className="trailer-bed shadow-2xl relative rounded bg-slate-900 border-4 border-slate-950 box-content" style={{width: `${trailer.length*0.8}px`, height: `${trailer.width*0.8}px`, overflow: allowOverhang ? 'visible' : 'hidden'}}>
-                    <div className="absolute inset-0 opacity-5 pointer-events-none" style={{backgroundImage: 'linear-gradient(white 1px, transparent 1px), linear-gradient(90deg, white 1px, transparent 1px)', backgroundSize: '25px 25px'}}></div>
+                    <div
+                      className="trailer-bed shadow-2xl relative rounded bg-slate-900 border-2 sm:border-4 border-slate-950 box-content"
+                      style={{
+                        width: `${trailer.length * activeDeckScale}px`,
+                        height: `${trailer.width * activeDeckScale}px`,
+                        overflow: allowOverhang ? 'visible' : 'hidden'
+                      }}
+                    >
+                    <div
+                      className="absolute inset-0 opacity-5 pointer-events-none"
+                      style={{
+                        backgroundImage: 'linear-gradient(white 1px, transparent 1px), linear-gradient(90deg, white 1px, transparent 1px)',
+                        backgroundSize: `${Math.max(8, 25 * (activeDeckScale / 0.8))}px ${Math.max(8, 25 * (activeDeckScale / 0.8))}px`
+                      }}
+                    ></div>
                     {trailer.items.map((item) => {
                       const mPos = manualPositions[item.id];
                       const dX = mPos ? mPos.x : item.x;
@@ -1062,20 +1176,23 @@ Keep the technical terminology accurate but the explanation clear for field oper
                       const hasCollisionHighlight = isActiveCollision || isSiblingCollision;
 
                       const siblingItems = effectiveItems.filter(ei => ei.id !== item.id);
+                      const boxPxW = item.length * activeDeckScale;
+                      const boxPxH = item.width * activeDeckScale;
+                      const isCompactBox = boxPxW < 55 || boxPxH < 28;
 
                       return (
                         <motion.div
                           drag
                           dragMomentum={false}
                           dragConstraints={{
-                            left: -dY * 0.8,
-                            top: -dX * 0.8,
-                            right: (trailer.length + (allowOverhang ? Math.min(MAX_OVERHANG_CM, item.length * 0.3) : 0) - item.length - dY) * 0.8,
-                            bottom: (trailer.width - item.width - dX) * 0.8
+                            left: -dY * activeDeckScale,
+                            top: -dX * activeDeckScale,
+                            right: (trailer.length + (allowOverhang ? Math.min(MAX_OVERHANG_CM, item.length * 0.3) : 0) - item.length - dY) * activeDeckScale,
+                            bottom: (trailer.width - item.width - dX) * activeDeckScale
                           }}
                           onDrag={(_, inf) => {
-                            const nextX = dX + inf.offset.y / 0.8;
-                            const nextY = dY + inf.offset.x / 0.8;
+                            const nextX = dX + inf.offset.y / activeDeckScale;
+                            const nextY = dY + inf.offset.x / activeDeckScale;
                             const col = checkCargoCollision(
                               item.id,
                               nextX,
@@ -1099,8 +1216,8 @@ Keep the technical terminology accurate but the explanation clear for field oper
                           }}
                           onDragEnd={(_, inf) => {
                             setDragCollisionAlert(null);
-                            const nextX = dX + inf.offset.y / 0.8;
-                            const nextY = dY + inf.offset.x / 0.8;
+                            const nextX = dX + inf.offset.y / activeDeckScale;
+                            const nextY = dY + inf.offset.x / activeDeckScale;
                             const col = checkCargoCollision(
                               item.id,
                               nextX,
@@ -1119,15 +1236,17 @@ Keep the technical terminology accurate but the explanation clear for field oper
                             }
                             setManualPositions(p => ({ ...p, [item.id]: { x: nextX, y: nextY } }));
                           }}
-                          key={`${item.id}-${dragResetNonce[item.id] || 0}`}
-                          className={`cargo-card absolute border-2 overflow-visible flex flex-col items-center justify-center p-0.5 cursor-move transition-colors active:scale-95 group/cargo
+                          key={`${item.id}-${dragResetNonce[item.id] || 0}-${activeDeckScale}`}
+                          className={`cargo-card touch-none absolute border sm:border-2 overflow-visible flex flex-col items-center justify-center p-0.5 cursor-move transition-colors active:scale-95 group/cargo
                             ${hasCollisionHighlight ? '!border-red-600 ring-4 ring-red-500/75 z-50' : ''}
                             ${isB ? 'bg-amber-400 border-amber-600 text-amber-900' : isLT ? 'bg-emerald-500 border-emerald-700 text-white' : isR ? 'bg-orange-500 border-orange-700 text-white' : isC ? 'bg-blue-500 border-blue-700 text-white' : 'bg-slate-400 border-slate-500 text-slate-900'}`}
-                          style={{left: `${dY*0.8}px`, top: `${dX*0.8}px`, width: `${item.length*0.8}px`, height: `${item.width*0.8}px`}}
+                          style={{left: `${dY * activeDeckScale}px`, top: `${dX * activeDeckScale}px`, width: `${boxPxW}px`, height: `${boxPxH}px`}}
                         >
-                          <div className="cargo-text-wrapper flex flex-col items-center justify-center w-full px-0.5 overflow-visible text-center pointer-events-none select-none">
-                            <p className="text-[9px] sm:text-[11px] font-black uppercase break-words w-full text-center leading-normal mb-0.5" style={{wordBreak: 'break-all'}}>{item.type}</p>
-                            <p className="text-[8px] sm:text-[9px] font-extrabold opacity-95 break-all w-full text-center leading-normal" style={{wordBreak: 'break-all'}}>{item.serialNumber}</p>
+                          <div className="cargo-text-wrapper flex flex-col items-center justify-center w-full px-0.5 overflow-hidden text-center pointer-events-none select-none">
+                            <p className={`${isCompactBox ? 'text-[6px] leading-tight truncate' : 'text-[8px] sm:text-[11px] leading-normal mb-0.5 break-words'} font-black uppercase w-full text-center`} style={isCompactBox ? undefined : {wordBreak: 'break-all'}}>{item.type}</p>
+                            {!isCompactBox && (
+                              <p className="text-[7px] sm:text-[9px] font-extrabold opacity-95 break-all w-full text-center leading-normal" style={{wordBreak: 'break-all'}}>{item.serialNumber}</p>
+                            )}
                           </div>
 
                           {isActiveCollision && (
@@ -1137,19 +1256,19 @@ Keep the technical terminology accurate but the explanation clear for field oper
                           )}
                           
                           {isOverhanging && (
-                            <div className="absolute -bottom-7 left-0 w-full flex flex-col items-center gap-0.5 pointer-events-none">
+                            <div className="absolute -bottom-6 sm:-bottom-7 left-0 w-full flex flex-col items-center gap-0.5 pointer-events-none">
                               <div className="flex gap-1 items-center justify-center">
-                                <span className={`overhang-badge text-[7px] font-black px-1.5 py-0.5 rounded shadow-sm whitespace-nowrap inline-block align-middle text-center ${supportPct < 70 ? 'bg-red-600 text-white animate-pulse' : 'bg-slate-800 text-white'}`}>
+                                <span className={`overhang-badge text-[6px] sm:text-[7px] font-black px-1 sm:px-1.5 py-0.5 rounded shadow-sm whitespace-nowrap inline-block align-middle text-center ${supportPct < 70 ? 'bg-red-600 text-white animate-pulse' : 'bg-slate-800 text-white'}`}>
                                   {t[lang].support} {supportPct.toFixed(0)}%
                                 </span>
-                                <span className={`overhang-badge text-[7px] font-black px-1.5 py-0.5 rounded shadow-sm whitespace-nowrap border inline-block align-middle text-center ${overhangDist > MAX_OVERHANG_CM ? 'bg-red-600 text-white border-red-400 animate-pulse' : 'bg-amber-500 text-slate-900 border-amber-600'}`}>
+                                <span className={`overhang-badge text-[6px] sm:text-[7px] font-black px-1 sm:px-1.5 py-0.5 rounded shadow-sm whitespace-nowrap border inline-block align-middle text-center ${overhangDist > MAX_OVERHANG_CM ? 'bg-red-600 text-white border-red-400 animate-pulse' : 'bg-amber-500 text-slate-900 border-amber-600'}`}>
                                   {t[lang].overhangDist} {(overhangDist/100).toFixed(2)}m
                                 </span>
                               </div>
                             </div>
                           )}
                           
-                          <div className="absolute top-0 right-0 flex gap-0.5 opacity-0 group-hover/cargo:opacity-100 transition-opacity no-print">
+                          <div className="hidden sm:flex absolute top-0 right-0 gap-0.5 opacity-0 group-hover/cargo:opacity-100 transition-opacity no-print">
                             <button 
                               onClick={(e) => { e.stopPropagation(); handleMoveItemToTrailer(item.id, 'prev'); }} 
                               className="bg-slate-700 text-white p-0.5 hover:bg-slate-600 rounded-bl"
@@ -1179,27 +1298,66 @@ Keep the technical terminology accurate but the explanation clear for field oper
                 </div>
               </div>
 
-              <div className="px-8 py-4 bg-gray-50/50 border-t border-gray-100 text-[10px]">
-                  <table className="w-full text-left">
-                    <thead className="text-gray-400 uppercase font-black"><tr className="border-b border-gray-200"><th>{t[lang].series}</th><th>{t[lang].type}</th><th className="text-right">{t[lang].dim}</th><th className="text-right">{t[lang].weight}</th><th className="text-right no-print">{t[lang].action}</th></tr></thead>
-                    <tbody>
-                      {trailer.items.map(item => (
-                        <tr key={item.id} className="border-b border-gray-100 last:border-0 hover:bg-white/50">
-                          <td className="py-2 font-black">{item.serialNumber}</td>
-                          <td>{item.type}</td>
-                          <td className="text-right">{item.length}x{item.width}</td>
-                          <td className="text-right">{item.weight}</td>
-                          <td className="text-right no-print">
-                            <div className="flex justify-end gap-2">
-                              <button onClick={() => handleMoveItemToTrailer(item.id, 'prev')} className="text-slate-400 hover:text-slate-600 font-bold">{t[lang].prev}</button>
-                              <button onClick={() => handleMoveItemToTrailer(item.id, 'next')} className="text-slate-400 hover:text-slate-600 font-bold">{t[lang].next}</button>
-                              <button onClick={() => handleRemoveItem(item.id)} className="text-red-400 hover:text-red-600 font-bold ml-2">{t[lang].delete}</button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+              <div className="px-4 sm:px-6 lg:px-8 py-3 sm:py-4 bg-gray-50/50 border-t border-gray-100 text-[10px]">
+                  {/* Mobile Card List */}
+                  <div className="pdf-mobile-list sm:hidden divide-y divide-gray-200/70 no-print">
+                    {trailer.items.map(item => (
+                      <div key={item.id} className="py-2.5 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-black text-slate-900 truncate">{item.serialNumber || '-'}</p>
+                          <p className="text-[11px] text-slate-600 font-semibold truncate">{item.type}</p>
+                          <p className="text-[10px] text-slate-400 font-mono tabular-nums mt-0.5">
+                            {item.length}x{item.width} cm • {item.weight} kg
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            onClick={() => handleMoveItemToTrailer(item.id, 'prev')}
+                            className="min-h-[36px] px-2.5 rounded-lg bg-white border border-gray-200 text-slate-600 font-bold text-[11px] active:bg-gray-100"
+                          >
+                            {t[lang].prev}
+                          </button>
+                          <button
+                            onClick={() => handleMoveItemToTrailer(item.id, 'next')}
+                            className="min-h-[36px] px-2.5 rounded-lg bg-white border border-gray-200 text-slate-600 font-bold text-[11px] active:bg-gray-100"
+                          >
+                            {t[lang].next}
+                          </button>
+                          <button
+                            onClick={() => handleRemoveItem(item.id)}
+                            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-red-50 border border-red-200 text-red-600 active:bg-red-100"
+                            aria-label={t[lang].delete}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Desktop / Print / PDF Table */}
+                  <div className="pdf-desktop-table hidden sm:block print:block overflow-x-auto">
+                    <table className="w-full text-left">
+                      <thead className="text-gray-400 uppercase font-black"><tr className="border-b border-gray-200"><th>{t[lang].series}</th><th>{t[lang].type}</th><th className="text-right">{t[lang].dim}</th><th className="text-right">{t[lang].weight}</th><th className="text-right no-print">{t[lang].action}</th></tr></thead>
+                      <tbody>
+                        {trailer.items.map(item => (
+                          <tr key={item.id} className="border-b border-gray-100 last:border-0 hover:bg-white/50">
+                            <td className="py-2 font-black">{item.serialNumber}</td>
+                            <td>{item.type}</td>
+                            <td className="text-right tabular-nums">{item.length}x{item.width}</td>
+                            <td className="text-right tabular-nums">{item.weight}</td>
+                            <td className="text-right no-print">
+                              <div className="flex justify-end gap-2">
+                                <button onClick={() => handleMoveItemToTrailer(item.id, 'prev')} className="text-slate-400 hover:text-slate-600 font-bold">{t[lang].prev}</button>
+                                <button onClick={() => handleMoveItemToTrailer(item.id, 'next')} className="text-slate-400 hover:text-slate-600 font-bold">{t[lang].next}</button>
+                                <button onClick={() => handleRemoveItem(item.id)} className="text-red-400 hover:text-red-600 font-bold ml-2">{t[lang].delete}</button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
             );
@@ -1207,7 +1365,7 @@ Keep the technical terminology accurate but the explanation clear for field oper
 
           {/* AI Insights Section in PDF/Print */}
           {aiAnalysis && (
-            <div className="ai-insights-section bg-white border-2 border-amber-100 rounded-2xl p-6 shadow-sm print:shadow-none break-inside-avoid mt-8">
+            <div className="ai-insights-section bg-white border-2 border-amber-100 rounded-2xl p-4 sm:p-6 shadow-sm print:shadow-none break-inside-avoid mt-6 sm:mt-8">
               <h3 className="text-sm font-black text-amber-600 uppercase mb-4 flex items-center gap-2">
                 <Sparkles size={16} /> {t[lang].aiInsightsTitle}
               </h3>
@@ -1218,8 +1376,8 @@ Keep the technical terminology accurate but the explanation clear for field oper
           )}
 
           {/* Global Guidelines Section for PDF/Print */}
-          <div className="guidelines-section px-8 py-8 bg-white border border-gray-200 rounded-2xl shadow-xl mt-8">
-             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-8">
+          <div className="guidelines-section px-4 py-6 sm:px-8 sm:py-8 bg-white border border-gray-200 rounded-2xl shadow-xl mt-6 sm:mt-8">
+             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 sm:gap-8">
                <div className="space-y-3">
                   <h5 className="text-xs font-black text-slate-900 uppercase tracking-wider flex items-center gap-2 border-b border-gray-100 pb-2">
                     <Shield className="text-amber-500" size={14} /> {t[lang].slbGuidelines}
@@ -1258,19 +1416,19 @@ Keep the technical terminology accurate but the explanation clear for field oper
 
       <AnimatePresence>
         {showPasteModal && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-6">
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-6">
             <motion.div initial={{opacity:0}} animate={{opacity:1}} exit={{opacity:0}} onClick={()=>setShowPasteModal(false)} className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" />
-            <motion.div initial={{opacity:0, scale:0.95}} animate={{opacity:1, scale:1}} exit={{opacity:0, scale:0.95}} className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl flex flex-col overflow-hidden">
-              <div className="px-10 py-8 border-b border-gray-100">
-                <h2 className="text-2xl font-black text-slate-900 flex items-center gap-3"><Maximize2 className="text-amber-500" /> {t[lang].spreadsheetImport}</h2>
-                <p className="text-sm text-gray-500 mt-2">{t[lang].requiredOrder} <span className="font-mono text-blue-600 font-bold text-xs">Type | Serial | Length | Width | Weight</span></p>
+            <motion.div initial={{opacity:0, scale:0.95}} animate={{opacity:1, scale:1}} exit={{opacity:0, scale:0.95}} className="relative w-full max-w-2xl bg-white rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden max-h-[92vh]">
+              <div className="px-5 py-4 sm:px-10 sm:py-8 border-b border-gray-100">
+                <h2 className="text-lg sm:text-2xl font-black text-slate-900 flex items-center gap-3"><Maximize2 className="text-amber-500 shrink-0" /> {t[lang].spreadsheetImport}</h2>
+                <p className="text-xs sm:text-sm text-gray-500 mt-1.5 sm:mt-2">{t[lang].requiredOrder} <span className="font-mono text-blue-600 font-bold text-xs">Type | Serial | Length | Width | Weight</span></p>
               </div>
-              <div className="p-8"><textarea className="w-full h-64 border-2 border-slate-100 bg-slate-50/50 rounded-2xl p-6 font-mono text-sm outline-none focus:border-amber-500 focus:bg-white transition-all shadow-inner" placeholder="Workshop Container	09-009	Testing	COSL GIFT	490	244..." value={pasteValue} onChange={e => setPasteValue(e.target.value)} /></div>
-              <div className="px-10 py-6 bg-slate-50 flex justify-between items-center">
+              <div className="p-4 sm:p-8 overflow-y-auto"><textarea className="w-full h-44 sm:h-64 border-2 border-slate-100 bg-slate-50/50 rounded-xl sm:rounded-2xl p-4 sm:p-6 font-mono text-xs sm:text-sm outline-none focus:border-amber-500 focus:bg-white transition-all shadow-inner" placeholder="Workshop Container	09-009	Testing	COSL GIFT	490	244..." value={pasteValue} onChange={e => setPasteValue(e.target.value)} /></div>
+              <div className="px-5 py-4 sm:px-10 sm:py-6 bg-slate-50 flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3">
                 <span className="text-[10px] text-slate-400 font-bold uppercase">{t[lang].units}: {pasteValue.split('\n').filter(l=>l.trim()).length}</span>
-                <div className="flex gap-3">
-                  <button onClick={()=>setShowPasteModal(false)} className="text-sm font-bold text-slate-400">{t[lang].cancel}</button>
-                  <button disabled={!pasteValue.trim()} onClick={handlePasteData} className="bg-slate-900 text-white rounded-xl px-10 py-2.5 text-sm font-bold disabled:opacity-50">{t[lang].importManifest}</button>
+                <div className="flex gap-3 justify-end">
+                  <button onClick={()=>setShowPasteModal(false)} className="min-h-[40px] px-4 text-sm font-bold text-slate-500">{t[lang].cancel}</button>
+                  <button disabled={!pasteValue.trim()} onClick={handlePasteData} className="min-h-[40px] bg-slate-900 text-white rounded-xl px-6 sm:px-10 py-2 text-sm font-bold disabled:opacity-50">{t[lang].importManifest}</button>
                 </div>
               </div>
             </motion.div>
@@ -1283,9 +1441,9 @@ Keep the technical terminology accurate but the explanation clear for field oper
             initial={{ opacity: 0, y: 16 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 16 }}
-            className="fixed bottom-6 right-6 z-[110] bg-slate-900 text-white px-5 py-3 rounded-xl shadow-2xl border border-amber-500/40 flex items-center gap-3 text-xs font-bold no-print"
+            className="fixed bottom-4 left-4 right-4 sm:left-auto sm:bottom-6 sm:right-6 sm:max-w-md z-[110] bg-slate-900 text-white px-4 py-3 rounded-xl shadow-2xl border border-amber-500/40 flex items-center gap-3 text-xs font-bold no-print"
           >
-            <RefreshCw size={14} className="text-amber-400" />
+            <RefreshCw size={14} className="text-amber-400 shrink-0" />
             <span>{repackNotice}</span>
           </motion.div>
         )}

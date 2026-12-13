@@ -294,10 +294,22 @@
   --trailer-bed: #334155;
 }
 
+html,
 body {
   background-color: var(--bg);
   color: var(--text-main);
   font-family: var(--font-sans);
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.scrollbar-hide {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
 }
 
 .sidebar {

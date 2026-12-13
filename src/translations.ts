@@ -88,7 +88,10 @@ export const translations = {
     lateralOffCenterWarn: "Off-Center Lateral CoG",
     slbOk: "SLB Balanced",
     dragCollisionWarn: "Cannot place overlapping or closer than 7.62cm (3\") safety gap.",
-    dragGapAlert: "GAP < 7.6cm"
+    dragGapAlert: "GAP < 7.6cm",
+    menuManifest: "Cargo & Menu",
+    fitDeck: "Fit Screen",
+    zoomDeck: "Zoom 100%"
   },
   th: {
     projectName: "โครงการ: ",
@@ -178,7 +181,10 @@ export const translations = {
     lateralOffCenterWarn: "น้ำหนักเอียงซ้าย/ขวา",
     slbOk: "สมดุล SLB ผ่าน",
     dragCollisionWarn: "ไม่สามารถวางทับซ้อนหรือชิดกว่า 7.62 ซม. (3 นิ้ว) ได้",
-    dragGapAlert: "ระยะห่าง < 7.6 ซม."
+    dragGapAlert: "ระยะห่าง < 7.6 ซม.",
+    menuManifest: "เพิ่มสินค้า / เมนู",
+    fitDeck: "พอดีจอ",
+    zoomDeck: "ซูม 100%"
   }
 };
 
