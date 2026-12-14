@@ -55,6 +55,31 @@ const isLoadoutOrBackloadTitle = (title: string | null | undefined): boolean => 
   return /(load\s*-?\s*out|back\s*-?\s*load|ย้าย)/i.test(title);
 };
 
+const roundDim1 = (val: number): number => Math.round(val * 10) / 10;
+
+const extractLoadoutTitleFromLine = (text: string): string | null => {
+  const match = text.match(/(load\s*-?\s*out|back\s*-?\s*load|ย้าย)/i);
+  if (!match || match.index === undefined) return null;
+  return text.slice(match.index).replace(/\s+/g, ' ').trim();
+};
+
+const splitCombinedTypeAndSerial = (rawText: string): { type: string; serialNumber: string } => {
+  const cleaned = rawText.trim().replace(/\s+/g, ' ');
+  if (!cleaned) return { type: '', serialNumber: '' };
+  const parts = cleaned.split(' ');
+  if (parts.length < 2) return { type: cleaned, serialNumber: '' };
+  const lastToken = parts[parts.length - 1];
+  const isDimensionOrUnit = /^\d+(?:\.\d+)?(?:ft|cm|mm|m|kg|kgs|t|ton|tons|l|ltr|gal)$/i.test(lastToken);
+  const looksLikeSerial = !isDimensionOrUnit && /\d/.test(lastToken) && /^[A-Z0-9][A-Z0-9\-_/]*$/i.test(lastToken);
+  if (looksLikeSerial) {
+    return {
+      type: parts.slice(0, -1).join(' ').trim(),
+      serialNumber: lastToken
+    };
+  }
+  return { type: cleaned, serialNumber: '' };
+};
+
 export default function App() {
   const [projectName, setProjectName] = useState('DECK_LOAD_PLAN');
   const [cargo, setCargo] = useState<CargoItem[]>([]);
@@ -63,6 +88,7 @@ export default function App() {
   const [trailerCapacity, setTrailerCapacity] = useState(25000);
   const [pasteValue, setPasteValue] = useState('');
   const [pasteDocumentTitle, setPasteDocumentTitle] = useState<string | null>(null);
+  const [pasteTrailerLicense, setPasteTrailerLicense] = useState<string | null>(null);
   const [pasteRows, setPasteRows] = useState<Array<{
     id: string;
     type: string;
@@ -106,6 +132,7 @@ export default function App() {
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [isLiveCameraActive, setIsLiveCameraActive] = useState(false);
   const [scanDocumentTitle, setScanDocumentTitle] = useState<string | null>(null);
+  const [scanTrailerLicense, setScanTrailerLicense] = useState<string | null>(null);
   const [scannedItems, setScannedItems] = useState<Array<{
     id: string;
     type: string;
@@ -383,6 +410,7 @@ export default function App() {
     if (lines.length === 0) {
       setPasteRows([]);
       setPasteDocumentTitle(null);
+      setPasteTrailerLicense(null);
       return;
     }
 
@@ -404,30 +432,71 @@ export default function App() {
     let hasWeightHeader = false;
     let hasDimHeader = false;
     let detectedTitle: string | null = null;
+    let expectTitleContinuation = false;
+    let detectedLicense: string | null = null;
     const dataLines: string[] = [];
 
     for (const line of lines) {
+      const trimmedLine = line.trim();
       const cols = splitCols(line);
       const nonEmptyCols = cols.filter(Boolean);
       const joinedClean = nonEmptyCols.join(' ').trim();
       const joinedLower = joinedClean.toLowerCase();
 
-      // Detect Loadout / Backload document banner lines (e.g. "Load out list to HD-139 (14 Nov 26)", "Backload ...")
+      // Detect trailer license line (e.g. "ทะเบียน : 78-1440 / 78-1460 Bkk")
+      const licenseMatch = trimmedLine.match(/^(?:ทะเบียน(?:\s*รถ)?|license(?:\s*plate)?|truck\s*plate)\s*[:：\-]\s*(.+)$/i);
+      if (licenseMatch && licenseMatch[1]) {
+        detectedLicense = licenseMatch[1].trim();
+        expectTitleContinuation = false;
+        continue;
+      }
+
+      // Append wrapped continuation line of Loadout/Backload title (e.g. "... via\nGS Manisha")
       const hasDimNumbersAtEnd = cols.filter(c => isNumericCell(c)).length >= 2 && nonEmptyCols.length >= 4;
+      if (
+        expectTitleContinuation &&
+        detectedTitle &&
+        nonEmptyCols.length === 1 &&
+        !/^[•●▪\-\*]/.test(trimmedLine) &&
+        !hasDimNumbersAtEnd &&
+        trimmedLine.length <= 60 &&
+        !/^(?:via\s*:|activity\s*date\s*:|packing\s*details?|ot\s*ibase|manpower)/i.test(trimmedLine)
+      ) {
+        detectedTitle = `${detectedTitle} ${trimmedLine}`.replace(/\s+/g, ' ').trim();
+        expectTitleContinuation = /(via|to|from|-|:)$/i.test(detectedTitle);
+        continue;
+      }
+      expectTitleContinuation = false;
+
+      // Detect Loadout / Backload document banner lines (strip leading day/date before keyword)
       if (
         !detectedTitle &&
         isLoadoutOrBackloadTitle(joinedClean) &&
         !hasDimNumbersAtEnd &&
         !joinedLower.includes('serial number')
       ) {
-        detectedTitle = joinedClean;
+        detectedTitle = extractLoadoutTitleFromLine(joinedClean) || joinedClean;
+        expectTitleContinuation = /(via|to|from|-|:)$/i.test(detectedTitle);
         continue;
       }
 
-      // Skip Excel header rows
+      // Skip email dispatch headers, bulleted summaries, Packing Details banner, L/W/H sub-headers, and TOTAL footer rows
       if (
-        (joinedLower.includes('ccu type') || (joinedLower.includes('type') && joinedLower.includes('serial'))) ||
-        (joinedLower.includes('dimension') && (joinedLower.includes('serial') || joinedLower.includes('no')))
+        /^(?:ot\s*ibase\b|manpower|qaqc\b|packing\s*details?\b|activity\s*date\s*:|via\s*:)/i.test(trimmedLine) ||
+        (/^[•●▪\-\*]\s+/.test(trimmedLine) && !hasDimNumbersAtEnd) ||
+        /^total\b/i.test(joinedLower) ||
+        /^grand\s*total\b/i.test(joinedLower) ||
+        (nonEmptyCols.length >= 2 && nonEmptyCols.length <= 4 && nonEmptyCols.every(c => /^[lwh]$/i.test(c)))
+      ) {
+        continue;
+      }
+
+      // Skip Excel / Packing Details header rows
+      if (
+        joinedLower.includes('package type') ||
+        joinedLower.includes('ccu type') ||
+        (joinedLower.includes('type') && joinedLower.includes('serial')) ||
+        (joinedLower.includes('dimension') && (joinedLower.includes('weight') || joinedLower.includes('serial') || /\bno\.?\b/i.test(joinedLower)))
       ) {
         if (joinedLower.includes('weight') || joinedLower.includes('wt') || joinedLower.includes('kg') || joinedLower.includes('น้ำหนัก')) {
           hasWeightHeader = true;
@@ -441,6 +510,7 @@ export default function App() {
     }
 
     setPasteDocumentTitle(detectedTitle);
+    setPasteTrailerLicense(detectedLicense);
 
     const parsed = dataLines.map((line, idx) => {
       const rawCols = splitCols(line);
@@ -448,9 +518,14 @@ export default function App() {
         rawCols.pop();
       }
 
-      // Drop leading "NO" index column (1, 2, 3...) when followed by non-numeric CCU type
+      // Drop leading "NO." and optional "Qty" integer columns when followed by non-numeric PACKAGE/CCU type
       let cols = rawCols;
-      if (cols.length >= 4 && /^\d{1,3}$/.test(cols[0]) && cols[1] && !isNumericCell(cols[1])) {
+      while (
+        cols.length >= 4 &&
+        /^\d{1,3}$/.test(cols[0]) &&
+        cols[1] &&
+        (isNumericCell(cols[1]) ? cols.length >= 5 && cols[2] && !isNumericCell(cols[2]) : !isNumericCell(cols[1]))
+      ) {
         cols = cols.slice(1);
       }
 
@@ -463,27 +538,33 @@ export default function App() {
       let segment = '';
       let rig = '';
 
-      // Check for combined dimension cell (e.g. "125x110" or "125x110x190") from col 2 onwards
-      const combinedIdx = cols.findIndex((c, i) => i >= 2 && parseDimTriple(c) !== null);
+      // Check for combined dimension cell (e.g. "125x110" or "125x110x190") from col 1 onwards
+      const combinedIdx = cols.findIndex((c, i) => i >= 1 && parseDimTriple(c) !== null);
       if (combinedIdx !== -1) {
         const dims = parseDimTriple(cols[combinedIdx]) || [];
         if (dims.length >= 2) {
           lengthVal = Math.max(dims[0], dims[1]);
           widthVal = Math.min(dims[0], dims[1]);
-          heightVal = dims[2] ? Math.round(dims[2]) : 0;
+          heightVal = dims[2] ? roundDim1(dims[2]) : 0;
         }
         const afterDims = cols.slice(combinedIdx + 1).filter(c => isNumericCell(c));
         if (afterDims.length > 0) {
           weightVal = parseFloat(afterDims[0]) || 0;
         }
-        const metaCols = cols.slice(2, combinedIdx).filter(Boolean);
-        segment = metaCols[0] || '';
-        rig = metaCols[1] || '';
+        if (combinedIdx === 1) {
+          const split = splitCombinedTypeAndSerial(cols[0] || '');
+          type = split.type;
+          serialNumber = split.serialNumber;
+        } else {
+          const metaCols = cols.slice(2, combinedIdx).filter(Boolean);
+          segment = metaCols[0] || '';
+          rig = metaCols[1] || '';
+        }
       } else {
-        // Scan numeric cells from the right (leaving at least col 0 = Type & col 1 = Serial)
+        // Scan numeric cells from the right (down to col 1 so combined PACKAGE TYPE + SN at col 0 is supported)
         const trailingNums: number[] = [];
         let splitAt = cols.length;
-        for (let i = cols.length - 1; i >= 2 && trailingNums.length < 4; i--) {
+        for (let i = cols.length - 1; i >= 1 && trailingNums.length < 4; i--) {
           const cell = cols[i];
           if (isNumericCell(cell)) {
             trailingNums.unshift(parseFloat(cell));
@@ -493,21 +574,27 @@ export default function App() {
           }
         }
 
-        const metaCols = cols.slice(2, splitAt).map(c => c.trim()).filter(Boolean);
+        if (splitAt === 1) {
+          const split = splitCombinedTypeAndSerial(cols[0] || '');
+          type = split.type;
+          serialNumber = split.serialNumber;
+        }
+
+        const metaCols = splitAt > 2 ? cols.slice(2, splitAt).map(c => c.trim()).filter(Boolean) : [];
         segment = metaCols[0] || '';
         rig = metaCols[1] || '';
 
         if (trailingNums.length >= 4) {
           lengthVal = Math.max(trailingNums[0], trailingNums[1]);
           widthVal = Math.min(trailingNums[0], trailingNums[1]);
-          heightVal = Math.round(trailingNums[2]);
+          heightVal = roundDim1(trailingNums[2]);
           weightVal = trailingNums[3];
         } else if (trailingNums.length === 3) {
           const looksLikeLoadOutSheet = metaCols.length >= 2 || (hasDimHeader && !hasWeightHeader);
           lengthVal = Math.max(trailingNums[0], trailingNums[1]);
           widthVal = Math.min(trailingNums[0], trailingNums[1]);
           if (looksLikeLoadOutSheet) {
-            heightVal = Math.round(trailingNums[2]);
+            heightVal = roundDim1(trailingNums[2]);
             weightVal = 0;
           } else {
             heightVal = 0;
@@ -528,9 +615,9 @@ export default function App() {
         serialNumber,
         segment,
         rig,
-        length: isNaN(lengthVal) ? 0 : Math.round(lengthVal),
-        width: isNaN(widthVal) ? 0 : Math.round(widthVal),
-        height: isNaN(heightVal) ? 0 : Math.round(heightVal),
+        length: isNaN(lengthVal) ? 0 : roundDim1(lengthVal),
+        width: isNaN(widthVal) ? 0 : roundDim1(widthVal),
+        height: isNaN(heightVal) ? 0 : roundDim1(heightVal),
         weight: isNaN(weightVal) ? 0 : Math.round(weightVal)
       };
     });
@@ -650,11 +737,22 @@ export default function App() {
       if (isLoadoutOrBackloadTitle(pasteDocumentTitle) && pasteDocumentTitle) {
         setProjectName(pasteDocumentTitle);
       }
+      if (pasteTrailerLicense) {
+        setTrailerMetadata(prev => ({
+          ...prev,
+          'Trailer 1': {
+            license: pasteTrailerLicense,
+            driverName: prev['Trailer 1']?.driverName || '',
+            driverPhone: prev['Trailer 1']?.driverPhone || ''
+          }
+        }));
+      }
       setCargo(prev => [...prev, ...newItems]);
       showNotice(t[lang].importedItemsMsg.replace('{count}', String(newItems.length)));
       setPasteValue('');
       setPasteRows([]);
       setPasteDocumentTitle(null);
+      setPasteTrailerLicense(null);
       setShowPasteModal(false);
     }
   };
@@ -692,6 +790,7 @@ export default function App() {
       setPhotoPreviewUrl(null);
       setScannedItems([]);
       setScanDocumentTitle(null);
+      setScanTrailerLicense(null);
       setIsLiveCameraActive(true);
     } catch {
       setCameraError(t[lang].cameraUnavailable);
@@ -761,6 +860,7 @@ export default function App() {
     setPhotoPreviewUrl(dataUrl);
     setScanError(null);
     setScanDocumentTitle(null);
+    setScanTrailerLicense(null);
     setIsScanningPhoto(true);
     setScannedItems([]);
 
@@ -782,6 +882,9 @@ export default function App() {
 
       if (typeof payload.documentTitle === 'string' && payload.documentTitle.trim()) {
         setScanDocumentTitle(payload.documentTitle.trim());
+      }
+      if (typeof payload.trailerLicense === 'string' && payload.trailerLicense.trim()) {
+        setScanTrailerLicense(payload.trailerLicense.trim());
       }
 
       const extracted = Array.isArray(payload.items) ? payload.items : [];
@@ -901,9 +1004,9 @@ export default function App() {
       id: crypto.randomUUID?.() || Math.random().toString(36).substring(2, 11),
       type: it.type.trim(),
       serialNumber: it.serialNumber.trim() || '-',
-      length: Number(it.length),
-      width: Number(it.width),
-      weight: Number(it.weight) || 0,
+      length: roundDim1(Number(it.length)),
+      width: roundDim1(Number(it.width)),
+      weight: Math.round(Number(it.weight) || 0),
       rig: it.rig?.trim() || 'COSL GIFT',
       segment: it.segment?.trim() || 'Testing'
     }));
@@ -911,10 +1014,21 @@ export default function App() {
     if (isLoadoutOrBackloadTitle(scanDocumentTitle) && scanDocumentTitle) {
       setProjectName(scanDocumentTitle);
     }
+    if (scanTrailerLicense) {
+      setTrailerMetadata(prev => ({
+        ...prev,
+        'Trailer 1': {
+          license: scanTrailerLicense,
+          driverName: prev['Trailer 1']?.driverName || '',
+          driverPhone: prev['Trailer 1']?.driverPhone || ''
+        }
+      }));
+    }
     setCargo(prev => [...prev, ...toAdd]);
     showNotice(t[lang].addedFromPhotoMsg.replace('{count}', String(toAdd.length)));
     setScannedItems([]);
     setScanDocumentTitle(null);
+    setScanTrailerLicense(null);
     setPhotoPreviewUrl(null);
     setScanError(null);
     closePhotoScanner();
@@ -2206,10 +2320,19 @@ export default function App() {
                           <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />
                           <span>{t[lang].scanResultTitle} ({scannedItems.length})</span>
                         </h3>
-                        {scanDocumentTitle && (
-                          <p className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-0.5 mt-1 inline-block">
-                            {isLoadoutOrBackloadTitle(scanDocumentTitle) ? `${t[lang].autoProjectTitleHint} ` : ''}{scanDocumentTitle}
-                          </p>
+                        {(scanDocumentTitle || scanTrailerLicense) && (
+                          <div className="flex flex-wrap gap-1.5 mt-1">
+                            {scanDocumentTitle && (
+                              <p className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-0.5 inline-block">
+                                {isLoadoutOrBackloadTitle(scanDocumentTitle) ? `${t[lang].autoProjectTitleHint} ` : ''}{scanDocumentTitle}
+                              </p>
+                            )}
+                            {scanTrailerLicense && (
+                              <p className="text-[11px] font-bold text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-0.5 inline-block">
+                                {t[lang].autoLicenseHint} {scanTrailerLicense}
+                              </p>
+                            )}
+                          </div>
                         )}
                       </div>
                       <button
@@ -2363,6 +2486,7 @@ export default function App() {
                       setPhotoPreviewUrl(null);
                       setScannedItems([]);
                       setScanDocumentTitle(null);
+                      setScanTrailerLicense(null);
                       setScanError(null);
                     }}
                     className="min-h-[42px] px-4 rounded-xl border border-gray-200 bg-white text-slate-600 text-xs font-bold"
@@ -2429,6 +2553,7 @@ export default function App() {
                           setPasteValue('');
                           setPasteRows([]);
                           setPasteDocumentTitle(null);
+                          setPasteTrailerLicense(null);
                         }}
                         className="text-xs font-bold text-slate-500 hover:text-red-600 transition-colors"
                       >
@@ -2444,10 +2569,20 @@ export default function App() {
                   />
                 </div>
 
-                {pasteDocumentTitle && (
-                  <div className="bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2 text-xs text-amber-900 font-bold flex items-center gap-2">
-                    <Sparkles size={14} className="shrink-0 text-amber-600" />
-                    <span>{t[lang].autoProjectTitleHint} {pasteDocumentTitle}</span>
+                {(pasteDocumentTitle || pasteTrailerLicense) && (
+                  <div className="flex flex-wrap gap-2">
+                    {pasteDocumentTitle && (
+                      <div className="bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2 text-xs text-amber-900 font-bold flex items-center gap-2">
+                        <Sparkles size={14} className="shrink-0 text-amber-600" />
+                        <span>{t[lang].autoProjectTitleHint} {pasteDocumentTitle}</span>
+                      </div>
+                    )}
+                    {pasteTrailerLicense && (
+                      <div className="bg-blue-50 border border-blue-200 rounded-xl px-3.5 py-2 text-xs text-blue-900 font-bold flex items-center gap-2">
+                        <Truck size={14} className="shrink-0 text-blue-600" />
+                        <span>{t[lang].autoLicenseHint} {pasteTrailerLicense}</span>
+                      </div>
+                    )}
                   </div>
                 )}
 
