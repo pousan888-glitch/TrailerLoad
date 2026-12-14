@@ -30,7 +30,8 @@ import {
   Camera,
   Upload,
   CheckCircle2,
-  Plus
+  Plus,
+  Zap
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { CargoItem, TrailerPlan } from './types';
@@ -126,11 +127,10 @@ export default function App() {
   const [isMobileZoomed, setIsMobileZoomed] = useState(false);
   const [viewportWidth, setViewportWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1280));
   const [showPhotoModal, setShowPhotoModal] = useState(false);
+  const [scanMode, setScanMode] = useState<'fast' | 'accurate'>('fast');
   const [isScanningPhoto, setIsScanningPhoto] = useState(false);
   const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
-  const [cameraError, setCameraError] = useState<string | null>(null);
-  const [isLiveCameraActive, setIsLiveCameraActive] = useState(false);
   const [scanDocumentTitle, setScanDocumentTitle] = useState<string | null>(null);
   const [scanTrailerLicense, setScanTrailerLicense] = useState<string | null>(null);
   const [scannedItems, setScannedItems] = useState<Array<{
@@ -146,39 +146,17 @@ export default function App() {
     confidence: 'high' | 'medium' | 'low';
     notes: string;
   }>>([]);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const lastPhotoFileRef = useRef<File | null>(null);
   const cameraCaptureInputRef = useRef<HTMLInputElement | null>(null);
   const galleryUploadInputRef = useRef<HTMLInputElement | null>(null);
   const [lang, setLang] = useState<Language>('th');
   const t = translations;
 
-  const stopLiveCamera = () => {
-    if (cameraStreamRef.current) {
-      cameraStreamRef.current.getTracks().forEach(track => track.stop());
-      cameraStreamRef.current = null;
-    }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
-    setIsLiveCameraActive(false);
-  };
-
   useEffect(() => {
     return () => {
-      if (cameraStreamRef.current) {
-        cameraStreamRef.current.getTracks().forEach(track => track.stop());
-      }
       deckDragCleanupRef.current?.();
     };
   }, []);
-
-  useEffect(() => {
-    if (isLiveCameraActive && videoRef.current && cameraStreamRef.current) {
-      videoRef.current.srcObject = cameraStreamRef.current;
-      videoRef.current.play().catch(() => {});
-    }
-  }, [isLiveCameraActive]);
 
   useEffect(() => {
     const handleResize = () => {
@@ -759,49 +737,19 @@ export default function App() {
 
   const openPhotoScanner = () => {
     setScanError(null);
-    setCameraError(null);
     setShowPhotoModal(true);
     setIsMobileDrawerOpen(false);
   };
 
   const closePhotoScanner = () => {
-    stopLiveCamera();
     setShowPhotoModal(false);
   };
 
-  const startLiveCamera = async () => {
-    setCameraError(null);
-    setScanError(null);
-    stopLiveCamera();
-    try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setCameraError(t[lang].cameraUnavailable);
-        return;
-      }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: 'environment' },
-          width: { ideal: 1920 },
-          height: { ideal: 1080 }
-        },
-        audio: false
-      });
-      cameraStreamRef.current = stream;
-      setPhotoPreviewUrl(null);
-      setScannedItems([]);
-      setScanDocumentTitle(null);
-      setScanTrailerLicense(null);
-      setIsLiveCameraActive(true);
-    } catch {
-      setCameraError(t[lang].cameraUnavailable);
-      setIsLiveCameraActive(false);
-    }
-  };
-
   const compressCanvasSource = (
-    source: HTMLVideoElement | HTMLImageElement,
+    source: HTMLImageElement,
     srcW: number,
-    srcH: number
+    srcH: number,
+    mode: 'fast' | 'accurate'
   ): { dataUrl: string; base64: string; mimeType: string } => {
     const attemptEncode = (maxDim: number, quality: number) => {
       const scale = Math.min(1, maxDim / Math.max(srcW, srcH, 1));
@@ -820,13 +768,19 @@ export default function App() {
       return { dataUrl, base64, mimeType: 'image/jpeg' };
     };
 
-    const MAX_VERCEL_SAFE_BASE64 = 3_400_000;
-    let result = attemptEncode(2048, 0.88);
-    if (result.base64.length > MAX_VERCEL_SAFE_BASE64) {
-      result = attemptEncode(1800, 0.8);
+    if (mode === 'fast') {
+      const MAX_FAST_BASE64 = 1_200_000;
+      let result = attemptEncode(1560, 0.78);
+      if (result.base64.length > MAX_FAST_BASE64) {
+        result = attemptEncode(1280, 0.7);
+      }
+      return result;
     }
+
+    const MAX_VERCEL_SAFE_BASE64 = 2_800_000;
+    let result = attemptEncode(1920, 0.85);
     if (result.base64.length > MAX_VERCEL_SAFE_BASE64) {
-      result = attemptEncode(1500, 0.72);
+      result = attemptEncode(1600, 0.76);
     }
     return result;
   };
@@ -856,7 +810,12 @@ export default function App() {
     }
   };
 
-  const analyzePhotoForCcu = async (dataUrl: string, base64: string, mimeType: string) => {
+  const analyzePhotoForCcu = async (
+    dataUrl: string,
+    base64: string,
+    mimeType: string,
+    mode: 'fast' | 'accurate' = scanMode
+  ) => {
     setPhotoPreviewUrl(dataUrl);
     setScanError(null);
     setScanDocumentTitle(null);
@@ -871,7 +830,8 @@ export default function App() {
         body: JSON.stringify({
           imageBase64: base64,
           mimeType,
-          language: lang
+          language: lang,
+          scanMode: mode
         })
       });
 
@@ -930,27 +890,8 @@ export default function App() {
     }
   };
 
-  const handleCaptureLiveFrame = async () => {
-    const video = videoRef.current;
-    if (!video || video.videoWidth === 0 || video.videoHeight === 0) return;
-    try {
-      const { dataUrl, base64, mimeType } = compressCanvasSource(video, video.videoWidth, video.videoHeight);
-      stopLiveCamera();
-      await analyzePhotoForCcu(dataUrl, base64, mimeType);
-    } catch (err: any) {
-      setScanError(err?.message || 'Capture failed.');
-    }
-  };
-
-  const handlePhotoFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    stopLiveCamera();
-    setCameraError(null);
+  const processPhotoFile = async (file: File, mode: 'fast' | 'accurate') => {
     setScanError(null);
-
     try {
       const imgUrl = URL.createObjectURL(file);
       const img = new Image();
@@ -959,11 +900,26 @@ export default function App() {
         img.onerror = () => reject(new Error('Could not decode selected image.'));
         img.src = imgUrl;
       });
-      const { dataUrl, base64, mimeType } = compressCanvasSource(img, img.naturalWidth, img.naturalHeight);
+      const { dataUrl, base64, mimeType } = compressCanvasSource(img, img.naturalWidth, img.naturalHeight, mode);
       URL.revokeObjectURL(imgUrl);
-      await analyzePhotoForCcu(dataUrl, base64, mimeType);
+      await analyzePhotoForCcu(dataUrl, base64, mimeType, mode);
     } catch (err: any) {
       setScanError(err?.message || 'Failed to process image file.');
+    }
+  };
+
+  const handlePhotoFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    lastPhotoFileRef.current = file;
+    await processPhotoFile(file, scanMode);
+  };
+
+  const handleSelectScanMode = async (nextMode: 'fast' | 'accurate') => {
+    setScanMode(nextMode);
+    if (!isScanningPhoto && lastPhotoFileRef.current && photoPreviewUrl) {
+      await processPhotoFile(lastPhotoFileRef.current, nextMode);
     }
   };
 
@@ -1026,6 +982,7 @@ export default function App() {
     }
     setCargo(prev => [...prev, ...toAdd]);
     showNotice(t[lang].addedFromPhotoMsg.replace('{count}', String(toAdd.length)));
+    lastPhotoFileRef.current = null;
     setScannedItems([]);
     setScanDocumentTitle(null);
     setScanTrailerLicense(null);
@@ -2223,72 +2180,57 @@ export default function App() {
                 />
 
                 {/* Capture Source Controls */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    onClick={startLiveCamera}
-                    className="min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <Camera size={15} className="text-amber-400" />
-                    <span>{t[lang].openLiveCamera}</span>
-                  </button>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <button
                     type="button"
                     onClick={() => cameraCaptureInputRef.current?.click()}
-                    className="min-h-[44px] px-3 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-900 text-xs font-black flex items-center justify-center gap-2 transition-colors"
+                    className="min-h-[46px] px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-900 text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-colors shadow-xs"
                   >
-                    <Camera size={15} />
+                    <Camera size={16} />
                     <span>{t[lang].takePhotoBtn}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => galleryUploadInputRef.current?.click()}
-                    className="min-h-[44px] px-3 py-2.5 rounded-xl bg-white border border-gray-200 hover:bg-gray-50 text-slate-700 text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                    className="min-h-[46px] px-4 py-2.5 rounded-xl bg-white border border-gray-200 hover:bg-gray-50 text-slate-700 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors"
                   >
-                    <Upload size={15} className="text-slate-500" />
+                    <Upload size={16} className="text-slate-500" />
                     <span>{t[lang].uploadPhotoBtn}</span>
                   </button>
                 </div>
 
-                {cameraError && (
-                  <div className="bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5 text-xs text-amber-800 font-semibold flex items-center gap-2">
-                    <AlertTriangle size={15} className="shrink-0 text-amber-600" />
-                    <span>{cameraError}</span>
-                  </div>
-                )}
-
-                {/* Live Camera Viewfinder */}
-                {isLiveCameraActive && (
-                  <div className="relative rounded-2xl overflow-hidden bg-slate-950 border border-slate-800">
-                    <video
-                      ref={videoRef}
-                      autoPlay
-                      playsInline
-                      muted
-                      className="w-full max-h-[300px] object-cover"
-                    />
-                    <div className="p-3 bg-slate-900/95 flex items-center justify-center gap-3">
-                      <button
-                        type="button"
-                        onClick={handleCaptureLiveFrame}
-                        className="min-h-[44px] px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-900 text-sm font-black flex items-center gap-2 shadow-lg"
-                      >
-                        <Camera size={16} />
-                        <span>{t[lang].captureFrame}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={stopLiveCamera}
-                        className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-800 text-white/80 text-xs font-bold"
-                      >
-                        {t[lang].cancel}
-                      </button>
-                    </div>
-                  </div>
-                )}
+                {/* Speed / Accuracy Mode Toggle */}
+                <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl">
+                  <button
+                    type="button"
+                    disabled={isScanningPhoto}
+                    onClick={() => handleSelectScanMode('fast')}
+                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                      scanMode === 'fast'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-500 hover:text-slate-700'
+                    } disabled:opacity-60`}
+                  >
+                    <Zap size={13} className={scanMode === 'fast' ? 'text-amber-500' : ''} />
+                    <span>{t[lang].scanModeFast}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isScanningPhoto}
+                    onClick={() => handleSelectScanMode('accurate')}
+                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                      scanMode === 'accurate'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-500 hover:text-slate-700'
+                    } disabled:opacity-60`}
+                  >
+                    <Sparkles size={13} className={scanMode === 'accurate' ? 'text-blue-600' : ''} />
+                    <span>{t[lang].scanModeAccurate}</span>
+                  </button>
+                </div>
 
                 {/* Photo Preview & Scanning Status */}
-                {photoPreviewUrl && !isLiveCameraActive && (
+                {photoPreviewUrl && (
                   <div className="relative rounded-2xl overflow-hidden border border-gray-200 bg-slate-950 flex items-center justify-center">
                     <img
                       src={photoPreviewUrl}
@@ -2483,6 +2425,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
+                      lastPhotoFileRef.current = null;
                       setPhotoPreviewUrl(null);
                       setScannedItems([]);
                       setScanDocumentTitle(null);

@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
   'image/jpeg',
@@ -14,6 +14,7 @@ interface ExtractCcuBody {
   imageBase64?: string;
   mimeType?: string;
   language?: 'en' | 'th';
+  scanMode?: 'fast' | 'accurate';
 }
 
 function sendJson(res: ServerResponse, status: number, data: unknown) {
@@ -87,6 +88,7 @@ export default async function handler(
     const rawBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
     const mimeType = typeof body.mimeType === 'string' ? body.mimeType.toLowerCase().trim() : 'image/jpeg';
     const lang = body.language === 'en' ? 'en' : 'th';
+    const scanMode = body.scanMode === 'accurate' ? 'accurate' : 'fast';
 
     if (!rawBase64) {
       sendJson(res, 400, { error: 'Missing image data.' });
@@ -112,29 +114,18 @@ export default async function handler(
       },
     });
 
-    const promptText = `You are an Oil & Gas logistics and offshore CCU (Cargo Carrying Unit) inspection engineer.
-Analyze this image carefully. The image may show:
-1. A metal DNV 2.7-1 / ISO / CSC nameplate, stencil, or cargo tag on a single CCU (Basket, Tote Tank, Pallet Carrier, Half-Height, Container, Skid, Pipe Rack, Tool Box, Drum Rack, etc.).
-2. A physical CCU unit with stenciled serial number, dimensions, or weight painted on the frame/door.
-3. A printed/Excel Load-Out List or Email Packing Details sheet (e.g. "NO. | CCU type | Serial Number | Segment | Rig | MR | Dimension (CM)" OR "NO. | Qty | PACKAGE TYPE | DIMENSION (CM) [L | W | H] | WEIGHT (KG)").
-
-CRITICAL EXTRACTION RULES:
-- Extract EVERY real cargo row from top to bottom. NEVER include "TOTAL ..." / summary footer rows (e.g. "TOTAL 1 PACKAGE") as a cargo item. Do NOT skip rows with identical type/dimensions when serial numbers differ, and ignore leading NO. or Qty integer columns (e.g. "1 | 1 | ...").
-- Combined Type + Serial in a single column (e.g. PACKAGE TYPE = "MINI CONTAINER AME6068"):
-  * Split cleanly into type ("MINI CONTAINER") and serialNumber ("AME6068")! Separate the trailing serial/unit code from the cargo category name whenever both appear in the same cell or bullet point.
-- type: Cargo category name only (e.g. "MINI CONTAINER", "TOTE TANK", "PALLET CARRIER", "BASKET", "CONTAINER", "Workshop Container", "Pipe Rack", "Loose Tool").
-- serialNumber: Exact unit ID / Serial Number (e.g. "AME6068", "TXP-TTC-AAA-038", "CHR 00272", "BS0601241", "697988"). Empty string if not visible.
-- segment: Segment code if present (e.g. "CMT", "GSS", "Testing"), otherwise "". Note: If header says "(GSS)" or similar in route without a Segment column, leave segment "" unless clearly a cargo row column.
-- rig: Rig / vessel / destination / asset name if present in the table (e.g. "GHTH", "COSL GIFT"), otherwise "".
-- Dimensions in CENTIMETERS (cm) (convert 1 m = 100 cm, 1 mm = 0.1 cm, 1 ft = 30.48 cm):
-  * If DIMENSION (CM) explicitly labels sub-columns as L | W | H (e.g. L=159, W=185.6, H=292.3): return length = max(L, W), width = min(L, W), height = H.
-  * If DIMENSION (CM) has 3 unlabeled sub-columns (Col1 | Col2 | Col3): treat Col1 & Col2 as deck footprint (length = max(Col1, Col2), width = min(Col1, Col2)) and Col3 as height.
-  * If only 2 dimensions are given, set length = max(d1, d2), width = min(d1, d2), height = 0.
-- weight: Gross weight in KILOGRAMS (kg) (strip commas like 1,560.00 -> 1560). Convert tonnes (1 t = 1000 kg) or lbs (1 lb = 0.4536 kg). If no weight is shown in the document, return weight: 0 (do NOT guess).
-- confidence: "high", "medium", or "low".
-- notes: Very short note in ${lang === 'th' ? 'Thai' : 'English'} ONLY if something needs operator review (e.g. blurry text or unusual dimensions). Otherwise "".
-- documentTitle: Extract any dispatch/sheet title containing Loadout / Load out / Backload / Back load / ย้าย (including multi-line wraps like "Loadout from HIB to Ranong Port (GSS) via GS Manisha" — omit preceding date/OT/QAQC text before "Loadout"/"Backload"). Empty string "" if none.
-- trailerLicense: If a truck/trailer license plate is written or printed on the document (e.g. handwritten "ทะเบียน : 78-1440 / 78-1460 Bkk"), extract just the plate text ("78-1440 / 78-1460 Bkk"); otherwise "".`;
+    const promptText = `Oil & Gas offshore CCU inspection extractor. Extract CCU items from this nameplate, stencil, Load-Out List, or Packing Details sheet into JSON.
+RULES:
+1. Extract every real cargo row top-to-bottom. NEVER include "TOTAL ..." summary rows. Keep identical-size rows separate when serial numbers differ. Ignore NO./Qty integer columns.
+2. If Type + Serial share one cell (e.g. "MINI CONTAINER AME6068"), split into type ("MINI CONTAINER") and serialNumber ("AME6068").
+3. Dimensions in cm (1m=100cm, 1mm=0.1cm, 1ft=30.48cm):
+   - L|W|H labeled or 3 columns (Col1|Col2|Col3): length=max(Col1,Col2), width=min(Col1,Col2), height=Col3.
+   - 2 dimensions: length=max(d1,d2), width=min(d1,d2), height=0.
+4. weight in kg (strip commas, 1t=1000kg, 1lb=0.4536kg). Return 0 if not shown.
+5. segment/rig: "" unless clearly present in a cargo row column.
+6. confidence: "high" | "medium" | "low". Set notes="" when confidence is "high"; otherwise brief ${lang === 'th' ? 'Thai' : 'English'} review note.
+7. documentTitle: Full Loadout/Backload/ย้าย title (omit preceding date/OT/QAQC text, join wrapped lines like "... via GS Manisha"), or "".
+8. trailerLicense: Printed/handwritten truck plate after ทะเบียน/Plate (e.g. "78-1440 / 78-1460 Bkk"), or "".`;
 
     const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
@@ -150,6 +141,9 @@ CRITICAL EXTRACTION RULES:
         ],
       },
       config: {
+        thinkingConfig: {
+          thinkingLevel: scanMode === 'accurate' ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+        },
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
