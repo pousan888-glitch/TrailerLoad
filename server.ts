@@ -30,10 +30,43 @@ function createGeminiClient() {
   });
 }
 
+function extractReadableErrorMessage(rawMessage: string): { statusHint?: number; text: string } {
+  const trimmed = rawMessage.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: { code?: number; message?: string; status?: string } };
+      if (parsed?.error?.message) {
+        return { statusHint: parsed.error.code, text: parsed.error.message };
+      }
+    } catch {
+      // ignore non-JSON
+    }
+  }
+  return { text: rawMessage };
+}
+
+function isTransientModelError(err: unknown): boolean {
+  const e = err as { status?: number; statusCode?: number; message?: string };
+  const status = e?.statusCode || e?.status;
+  const msg = (e?.message || '').toLowerCase();
+  return (
+    status === 503 ||
+    status === 502 ||
+    status === 504 ||
+    status === 500 ||
+    msg.includes('"code":503') ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('try again later')
+  );
+}
+
 function getUpstreamErrorInfo(err: unknown): { status: number; message: string } {
   const e = err as { status?: number; statusCode?: number; message?: string };
-  const status = e?.statusCode || e?.status || 500;
-  const rawMessage = e?.message || 'Gemini API request failed.';
+  const extracted = extractReadableErrorMessage(e?.message || 'Gemini API request failed.');
+  const status = e?.statusCode || e?.status || extracted.statusHint || 500;
+  const rawMessage = extracted.text;
 
   if (status === 403 || rawMessage.includes('PERMISSION_DENIED') || rawMessage.includes('API_KEY_INVALID')) {
     return {
@@ -45,6 +78,12 @@ function getUpstreamErrorInfo(err: unknown): { status: number; message: string }
     return {
       status: 429,
       message: 'API quota exceeded. Please wait a moment or upgrade your API key in Settings > Secrets.',
+    };
+  }
+  if (status === 503 || rawMessage.toLowerCase().includes('high demand') || rawMessage.toLowerCase().includes('unavailable')) {
+    return {
+      status: 503,
+      message: 'AI server is temporarily busy due to high demand. Please tap Retry in a moment.',
     };
   }
   return { status, message: rawMessage };
@@ -104,51 +143,84 @@ RULES:
 7. documentTitle: Full Loadout/Backload/ย้าย title (omit preceding date/OT/QAQC text, join wrapped lines like "... via GS Manisha"), or "".
 8. trailerLicense: Printed/handwritten truck plate after ทะเบียน/Plate (e.g. "78-1440 / 78-1460 Bkk"), or "".`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
-              data: base64Clean,
-            },
-          },
-          { text: promptText },
-        ],
-      },
-      config: {
-        thinkingConfig: {
-          thinkingLevel: scanMode === 'accurate' ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+    const imageParts = [
+      {
+        inlineData: {
+          mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
+          data: base64Clean,
         },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            documentTitle: { type: Type.STRING },
-            trailerLicense: { type: Type.STRING },
-            items: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  type: { type: Type.STRING },
-                  serialNumber: { type: Type.STRING },
-                  segment: { type: Type.STRING },
-                  rig: { type: Type.STRING },
-                  length: { type: Type.NUMBER },
-                  width: { type: Type.NUMBER },
-                  height: { type: Type.NUMBER },
-                  weight: { type: Type.NUMBER },
-                  confidence: { type: Type.STRING },
-                  notes: { type: Type.STRING },
-                },
-              },
+      },
+      { text: promptText },
+    ];
+
+    const responseSchema = {
+      type: Type.OBJECT,
+      properties: {
+        documentTitle: { type: Type.STRING },
+        trailerLicense: { type: Type.STRING },
+        items: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              type: { type: Type.STRING },
+              serialNumber: { type: Type.STRING },
+              segment: { type: Type.STRING },
+              rig: { type: Type.STRING },
+              length: { type: Type.NUMBER },
+              width: { type: Type.NUMBER },
+              height: { type: Type.NUMBER },
+              weight: { type: Type.NUMBER },
+              confidence: { type: Type.STRING },
+              notes: { type: Type.STRING },
             },
           },
         },
       },
-    });
+    };
+
+    let response;
+    try {
+      response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: { parts: imageParts },
+        config: {
+          thinkingConfig: {
+            thinkingLevel: scanMode === 'accurate' ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+          },
+          responseMimeType: 'application/json',
+          responseSchema,
+        },
+      });
+    } catch (primaryErr) {
+      if (!isTransientModelError(primaryErr)) {
+        throw primaryErr;
+      }
+      // Automatic fallback to gemini-3.5-flash-lite during 503 high-demand spikes
+      try {
+        response = await ai.models.generateContent({
+          model: 'gemini-3.5-flash-lite',
+          contents: { parts: imageParts },
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema,
+          },
+        });
+      } catch (fallbackErr) {
+        if (!isTransientModelError(fallbackErr)) {
+          throw fallbackErr;
+        }
+        await new Promise((r) => setTimeout(r, 800));
+        response = await ai.models.generateContent({
+          model: 'gemini-3.5-flash-lite',
+          contents: { parts: imageParts },
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema,
+          },
+        });
+      }
+    }
 
     const parsed = JSON.parse((response.text ?? '{"items":[]}').trim()) as {
       documentTitle?: string;

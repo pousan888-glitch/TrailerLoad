@@ -884,7 +884,17 @@ export default function App() {
       }
     } catch (error: any) {
       console.error('Photo CCU Scan Error:', error);
-      setScanError(error?.message || 'Failed to analyze photo.');
+      const rawMsg = String(error?.message || 'Failed to analyze photo.');
+      const lowerMsg = rawMsg.toLowerCase();
+      if (lowerMsg.includes('high demand') || lowerMsg.includes('unavailable') || lowerMsg.includes('503')) {
+        setScanError(
+          lang === 'th'
+            ? 'ระบบ AI มีผู้ใช้งานจำนวนมากชั่วคราว กรุณากด "ลองสแกนอีกครั้ง" สักครู่ครับ'
+            : 'AI server is temporarily busy due to high demand. Please tap Retry Scan in a moment.'
+        );
+      } else {
+        setScanError(rawMsg);
+      }
     } finally {
       setIsScanningPhoto(false);
     }
@@ -920,6 +930,12 @@ export default function App() {
     setScanMode(nextMode);
     if (!isScanningPhoto && lastPhotoFileRef.current && photoPreviewUrl) {
       await processPhotoFile(lastPhotoFileRef.current, nextMode);
+    }
+  };
+
+  const handleRetryScan = async () => {
+    if (!isScanningPhoto && lastPhotoFileRef.current) {
+      await processPhotoFile(lastPhotoFileRef.current, scanMode);
     }
   };
 
@@ -2145,59 +2161,60 @@ export default function App() {
               exit={{ opacity: 0, scale: 0.96, y: 12 }}
               className="relative w-full max-w-2xl bg-white rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden max-h-[92vh]"
             >
-              <div className="px-5 py-4 sm:px-8 sm:py-6 border-b border-gray-100 flex items-start justify-between gap-3">
+              <div className="px-4 py-3.5 sm:px-8 sm:py-5 border-b border-gray-100 flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <h2 className="text-lg sm:text-xl font-black text-slate-900 flex items-center gap-2.5">
+                  <h2 className="text-base sm:text-xl font-black text-slate-900 flex items-center gap-2">
                     <Camera className="text-amber-500 shrink-0" size={20} />
                     <span>{t[lang].scanModalTitle}</span>
                   </h2>
-                  <p className="text-xs text-gray-500 mt-1 leading-relaxed">{t[lang].scanModalDesc}</p>
+                  <p className="text-[11px] sm:text-xs text-gray-500 mt-1 leading-relaxed">{t[lang].scanModalDesc}</p>
                 </div>
                 <button
                   onClick={closePhotoScanner}
-                  className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center shrink-0"
+                  className="min-h-[36px] min-w-[36px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center shrink-0"
                   aria-label="Close"
                 >
                   <X size={18} />
                 </button>
               </div>
 
-              <div className="p-4 sm:p-6 overflow-y-auto space-y-4">
-                <input
-                  ref={cameraCaptureInputRef}
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  onChange={handlePhotoFileSelected}
-                  className="hidden"
-                />
-                <input
-                  ref={galleryUploadInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handlePhotoFileSelected}
-                  className="hidden"
-                />
+              <input
+                ref={cameraCaptureInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handlePhotoFileSelected}
+                className="hidden"
+              />
+              <input
+                ref={galleryUploadInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handlePhotoFileSelected}
+                className="hidden"
+              />
 
-                {/* Capture Source Controls */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => cameraCaptureInputRef.current?.click()}
-                    className="min-h-[46px] px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-900 text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-colors shadow-xs"
-                  >
-                    <Camera size={16} />
-                    <span>{t[lang].takePhotoBtn}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => galleryUploadInputRef.current?.click()}
-                    className="min-h-[46px] px-4 py-2.5 rounded-xl bg-white border border-gray-200 hover:bg-gray-50 text-slate-700 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <Upload size={16} className="text-slate-500" />
-                    <span>{t[lang].uploadPhotoBtn}</span>
-                  </button>
-                </div>
+              {/* Capture Source Controls (pinned so always reachable on mobile) */}
+              <div className="px-3.5 pt-3 pb-2.5 sm:px-6 sm:pt-4 sm:pb-3 bg-slate-50/70 border-b border-gray-100 grid grid-cols-2 gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => cameraCaptureInputRef.current?.click()}
+                  className="min-h-[42px] sm:min-h-[46px] px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-900 text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 sm:gap-2 transition-colors shadow-xs"
+                >
+                  <Camera size={15} className="shrink-0" />
+                  <span className="truncate">{t[lang].takePhotoBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => galleryUploadInputRef.current?.click()}
+                  className="min-h-[42px] sm:min-h-[46px] px-3 py-2 rounded-xl bg-white border border-gray-200 hover:bg-gray-50 text-slate-700 text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 sm:gap-2 transition-colors"
+                >
+                  <Upload size={15} className="text-slate-500 shrink-0" />
+                  <span className="truncate">{t[lang].uploadPhotoBtn}</span>
+                </button>
+              </div>
+
+              <div className="p-3.5 sm:p-6 overflow-y-auto space-y-3 sm:space-y-4">
 
                 {/* Speed / Accuracy Mode Toggle */}
                 <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl">
@@ -2205,7 +2222,7 @@ export default function App() {
                     type="button"
                     disabled={isScanningPhoto}
                     onClick={() => handleSelectScanMode('fast')}
-                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                    className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
                       scanMode === 'fast'
                         ? 'bg-white text-slate-900 shadow-xs'
                         : 'text-slate-500 hover:text-slate-700'
@@ -2218,7 +2235,7 @@ export default function App() {
                     type="button"
                     disabled={isScanningPhoto}
                     onClick={() => handleSelectScanMode('accurate')}
-                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                    className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
                       scanMode === 'accurate'
                         ? 'bg-white text-slate-900 shadow-xs'
                         : 'text-slate-500 hover:text-slate-700'
@@ -2235,7 +2252,7 @@ export default function App() {
                     <img
                       src={photoPreviewUrl}
                       alt="CCU preview"
-                      className="max-h-[220px] w-full object-contain"
+                      className="max-h-[165px] sm:max-h-[220px] w-full object-contain"
                     />
                     {isScanningPhoto && (
                       <div className="absolute inset-0 bg-slate-900/75 backdrop-blur-xs flex flex-col items-center justify-center text-white gap-2 p-4 text-center">
@@ -2247,9 +2264,21 @@ export default function App() {
                 )}
 
                 {scanError && (
-                  <div className="bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5 text-xs text-red-700 font-semibold flex items-center gap-2">
-                    <AlertTriangle size={15} className="shrink-0 text-red-600" />
-                    <span>{scanError}</span>
+                  <div className="bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5 text-xs text-red-700 font-semibold flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-start sm:items-center gap-2">
+                      <AlertTriangle size={15} className="shrink-0 text-red-600 mt-0.5 sm:mt-0" />
+                      <span>{scanError}</span>
+                    </div>
+                    {lastPhotoFileRef.current && !isScanningPhoto && (
+                      <button
+                        type="button"
+                        onClick={handleRetryScan}
+                        className="shrink-0 self-end sm:self-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold transition-colors"
+                      >
+                        <RefreshCw size={12} />
+                        <span>{t[lang].retryScan}</span>
+                      </button>
+                    )}
                   </div>
                 )}
 
