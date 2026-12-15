@@ -142,8 +142,11 @@ export default function App() {
     length: number;
     width: number;
     height?: number;
-    weight: number;
+    hasWeight?: boolean;
+    weight: number | null;
     confidence: 'high' | 'medium' | 'low';
+    needsReview?: boolean;
+    reviewReason?: string;
     notes: string;
   }>>([]);
   const lastPhotoFileRef = useRef<File | null>(null);
@@ -670,7 +673,7 @@ export default function App() {
 
   const handleUpdatePasteRow = (
     id: string,
-    field: 'type' | 'serialNumber' | 'length' | 'width' | 'weight',
+    field: 'type' | 'serialNumber' | 'length' | 'width' | 'height' | 'weight',
     value: string | number
   ) => {
     setPasteRows(prev => prev.map(r => (r.id === id ? { ...r, [field]: value } : r)));
@@ -708,6 +711,7 @@ export default function App() {
         rig: r.rig?.trim() || '-',
         length: Number(r.length),
         width: Number(r.width),
+        height: r.height && Number(r.height) > 0 ? roundDim1(Number(r.height)) : undefined,
         weight: Number(r.weight) || 0
       }));
 
@@ -769,10 +773,10 @@ export default function App() {
     };
 
     if (mode === 'fast') {
-      const MAX_FAST_BASE64 = 1_200_000;
-      let result = attemptEncode(1560, 0.78);
+      const MAX_FAST_BASE64 = 1_400_000;
+      let result = attemptEncode(1600, 0.8);
       if (result.base64.length > MAX_FAST_BASE64) {
-        result = attemptEncode(1280, 0.7);
+        result = attemptEncode(1360, 0.72);
       }
       return result;
     }
@@ -860,26 +864,42 @@ export default function App() {
             length: 0,
             width: 0,
             height: 0,
-            weight: 0,
+            hasWeight: false,
+            weight: null,
             confidence: 'low',
+            needsReview: true,
+            reviewReason: t[lang].scanConfidenceLow,
             notes: ''
           }
         ]);
       } else {
         setScannedItems(
-          extracted.map((it: any) => ({
-            id: crypto.randomUUID?.() || Math.random().toString(36).substring(2, 11),
-            type: String(it.type || 'CCU'),
-            serialNumber: String(it.serialNumber || ''),
-            segment: String(it.segment || ''),
-            rig: String(it.rig || ''),
-            length: Number(it.length) || 0,
-            width: Number(it.width) || 0,
-            height: Number(it.height) || 0,
-            weight: Number(it.weight) || 0,
-            confidence: it.confidence === 'high' || it.confidence === 'medium' ? it.confidence : 'low',
-            notes: String(it.notes || '')
-          }))
+          extracted.map((it: any) => {
+            const wNum = it.weight === null || it.weight === undefined ? null : Number(it.weight);
+            const hasWeight = it.hasWeight !== false && wNum !== null && !isNaN(wNum) && wNum > 0;
+            const len = Number(it.length) || 0;
+            const wid = Number(it.width) || 0;
+            const hei = Number(it.height) || 0;
+            const sn = String(it.serialNumber || '').trim();
+            const reason = String(it.reviewReason || it.notes || '').trim();
+            const needsReview = Boolean(it.needsReview) || !hasWeight || !sn || len <= 0 || wid <= 0 || hei <= 0;
+            return {
+              id: crypto.randomUUID?.() || Math.random().toString(36).substring(2, 11),
+              type: String(it.type || 'CCU'),
+              serialNumber: sn,
+              segment: String(it.segment || ''),
+              rig: String(it.rig || ''),
+              length: len,
+              width: wid,
+              height: hei,
+              hasWeight,
+              weight: hasWeight && wNum !== null ? wNum : null,
+              confidence: it.confidence === 'high' || it.confidence === 'medium' ? it.confidence : 'low',
+              needsReview,
+              reviewReason: reason,
+              notes: reason
+            };
+          })
         );
       }
     } catch (error: any) {
@@ -926,6 +946,29 @@ export default function App() {
     await processPhotoFile(file, scanMode);
   };
 
+  useEffect(() => {
+    if (!showPhotoModal) return;
+    const handleClipboardPaste = (e: ClipboardEvent) => {
+      if (isScanningPhoto) return;
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            lastPhotoFileRef.current = file;
+            void processPhotoFile(file, scanMode);
+            break;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', handleClipboardPaste);
+    return () => window.removeEventListener('paste', handleClipboardPaste);
+  }, [showPhotoModal, isScanningPhoto, scanMode]);
+
   const handleSelectScanMode = async (nextMode: 'fast' | 'accurate') => {
     setScanMode(nextMode);
     if (!isScanningPhoto && lastPhotoFileRef.current && photoPreviewUrl) {
@@ -941,8 +984,8 @@ export default function App() {
 
   const handleUpdateScannedItem = (
     id: string,
-    field: 'type' | 'serialNumber' | 'length' | 'width' | 'weight',
-    value: string | number
+    field: 'type' | 'serialNumber' | 'length' | 'width' | 'height' | 'weight',
+    value: string | number | null
   ) => {
     setScannedItems(prev =>
       prev.map(item => (item.id === id ? { ...item, [field]: value } : item))
@@ -978,6 +1021,7 @@ export default function App() {
       serialNumber: it.serialNumber.trim() || '-',
       length: roundDim1(Number(it.length)),
       width: roundDim1(Number(it.width)),
+      height: it.height && Number(it.height) > 0 ? roundDim1(Number(it.height)) : undefined,
       weight: Math.round(Number(it.weight) || 0),
       rig: it.rig?.trim() || 'COSL GIFT',
       segment: it.segment?.trim() || 'Testing'
@@ -2159,7 +2203,18 @@ export default function App() {
               initial={{ opacity: 0, scale: 0.96, y: 12 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 12 }}
-              className="relative w-full max-w-2xl bg-white rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden max-h-[92vh]"
+              onDragOver={(e: React.DragEvent<HTMLDivElement>) => e.preventDefault()}
+              onDrop={(e: React.DragEvent<HTMLDivElement>) => {
+                e.preventDefault();
+                if (isScanningPhoto) return;
+                const files = Array.from(e.dataTransfer?.files ?? []) as File[];
+                const file = files.find(f => f.type.startsWith('image/'));
+                if (file) {
+                  lastPhotoFileRef.current = file;
+                  void processPhotoFile(file, scanMode);
+                }
+              }}
+              className={`relative w-full ${scannedItems.length > 0 ? 'max-w-4xl' : 'max-w-2xl'} bg-white rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden max-h-[92vh] transition-[max-width] duration-200`}
             >
               <div className="px-4 py-3.5 sm:px-8 sm:py-5 border-b border-gray-100 flex items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -2216,34 +2271,40 @@ export default function App() {
 
               <div className="p-3.5 sm:p-6 overflow-y-auto space-y-3 sm:space-y-4">
 
-                {/* Speed / Accuracy Mode Toggle */}
-                <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl">
-                  <button
-                    type="button"
-                    disabled={isScanningPhoto}
-                    onClick={() => handleSelectScanMode('fast')}
-                    className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
-                      scanMode === 'fast'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-500 hover:text-slate-700'
-                    } disabled:opacity-60`}
-                  >
-                    <Zap size={13} className={scanMode === 'fast' ? 'text-amber-500' : ''} />
-                    <span>{t[lang].scanModeFast}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isScanningPhoto}
-                    onClick={() => handleSelectScanMode('accurate')}
-                    className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
-                      scanMode === 'accurate'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-500 hover:text-slate-700'
-                    } disabled:opacity-60`}
-                  >
-                    <Sparkles size={13} className={scanMode === 'accurate' ? 'text-blue-600' : ''} />
-                    <span>{t[lang].scanModeAccurate}</span>
-                  </button>
+                {/* Speed / Accuracy Mode Toggle + Clipboard Ctrl+V Hint */}
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl">
+                    <button
+                      type="button"
+                      disabled={isScanningPhoto}
+                      onClick={() => handleSelectScanMode('fast')}
+                      className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                        scanMode === 'fast'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-500 hover:text-slate-700'
+                      } disabled:opacity-60`}
+                    >
+                      <Zap size={13} className={scanMode === 'fast' ? 'text-amber-500' : ''} />
+                      <span>{t[lang].scanModeFast}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isScanningPhoto}
+                      onClick={() => handleSelectScanMode('accurate')}
+                      className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                        scanMode === 'accurate'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-500 hover:text-slate-700'
+                      } disabled:opacity-60`}
+                    >
+                      <Sparkles size={13} className={scanMode === 'accurate' ? 'text-blue-600' : ''} />
+                      <span>{t[lang].scanModeAccurate}</span>
+                    </button>
+                  </div>
+                  <p className="hidden sm:flex items-center justify-center gap-1.5 text-[11px] font-semibold text-slate-500 bg-slate-50 border border-dashed border-slate-200 rounded-lg py-1.5 px-3">
+                    <Info size={13} className="text-slate-400 shrink-0" />
+                    <span>{t[lang].pasteImageHint}</span>
+                  </p>
                 </div>
 
                 {/* Photo Preview & Scanning Status */}
@@ -2282,171 +2343,355 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Editable Extracted Items */}
-                {scannedItems.length > 0 && !isScanningPhoto && (
-                  <div className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <h3 className="text-xs font-black text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
-                          <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />
-                          <span>{t[lang].scanResultTitle} ({scannedItems.length})</span>
-                        </h3>
-                        {(scanDocumentTitle || scanTrailerLicense) && (
-                          <div className="flex flex-wrap gap-1.5 mt-1">
-                            {scanDocumentTitle && (
-                              <p className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-0.5 inline-block">
-                                {isLoadoutOrBackloadTitle(scanDocumentTitle) ? `${t[lang].autoProjectTitleHint} ` : ''}{scanDocumentTitle}
-                              </p>
-                            )}
-                            {scanTrailerLicense && (
-                              <p className="text-[11px] font-bold text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-0.5 inline-block">
-                                {t[lang].autoLicenseHint} {scanTrailerLicense}
-                              </p>
+                {/* Editable Extracted Items Table */}
+                {scannedItems.length > 0 && !isScanningPhoto && (() => {
+                  const rowChecks = scannedItems.map(item => {
+                    const invalidDim = !item.type.trim() || item.length <= 0 || item.width <= 0;
+                    const noWeight = item.weight === null || item.weight <= 0;
+                    const noSerial = !item.serialNumber.trim();
+                    const noHeight = !item.height || item.height <= 0;
+                    const reasons: string[] = [];
+                    if (invalidDim) reasons.push(t[lang].pasteInvalidDim);
+                    if (noWeight) reasons.push(lang === 'th' ? 'ไม่พบน้ำหนัก' : 'No weight');
+                    if (noSerial) reasons.push(lang === 'th' ? 'ไม่มีซีเรียล' : 'No serial');
+                    if (!invalidDim && noHeight) reasons.push(lang === 'th' ? 'ไม่มีค่าสูง' : 'No H');
+                    const reasonText = reasons.length > 0 ? reasons.join(' · ') : (item.reviewReason || item.notes || '');
+                    const needsReview = invalidDim || noWeight || noSerial || noHeight || item.confidence !== 'high' || Boolean(reasonText);
+                    return { invalidDim, noWeight, needsReview, reasonText };
+                  });
+                  const readyCount = rowChecks.filter(c => !c.invalidDim).length;
+                  const reviewCount = rowChecks.filter(c => c.needsReview).length;
+                  return (
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <h3 className="font-black text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+                              <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />
+                              <span>{t[lang].scanResultTitle} ({scannedItems.length})</span>
+                            </h3>
+                            <span className="text-emerald-700 font-bold">
+                              · {t[lang].scanSummaryReady.replace('{ready}', String(readyCount))}
+                            </span>
+                            {reviewCount > 0 && (
+                              <span className="text-amber-700 font-bold">
+                                · {t[lang].scanSummaryReview.replace('{review}', String(reviewCount))}
+                              </span>
                             )}
                           </div>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setScannedItems(prev => [
-                            ...prev,
-                            {
-                              id: crypto.randomUUID?.() || Math.random().toString(36).substring(2, 11),
-                              type: 'Basket',
-                              serialNumber: '',
-                              segment: '',
-                              rig: '',
-                              length: 0,
-                              width: 0,
-                              height: 0,
-                              weight: 0,
-                              confidence: 'low',
-                              notes: ''
-                            }
-                          ])
-                        }
-                        className="text-xs font-bold text-blue-600 hover:text-blue-700 flex items-center gap-1"
-                      >
-                        <Plus size={14} /> {t[lang].addToManifest}
-                      </button>
-                    </div>
-
-                    {scannedItems.every(it => (it.weight || 0) <= 0) && (
-                      <div className="bg-slate-100 border border-slate-200 rounded-xl px-3.5 py-2 text-[11px] text-slate-700 font-semibold flex items-center gap-2">
-                        <Info size={14} className="shrink-0 text-slate-500" />
-                        <span>{t[lang].scanNoWeightNotice}</span>
-                      </div>
-                    )}
-
-                    <div className="space-y-2.5">
-                      {scannedItems.map((item, idx) => {
-                        const confText =
-                          item.confidence === 'high'
-                            ? t[lang].scanConfidenceHigh
-                            : item.confidence === 'medium'
-                            ? t[lang].scanConfidenceMedium
-                            : t[lang].scanConfidenceLow;
-                        const confClass =
-                          item.confidence === 'high'
-                            ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
-                            : item.confidence === 'medium'
-                            ? 'text-amber-800 bg-amber-50 border-amber-200'
-                            : 'text-red-700 bg-red-50 border-red-200';
-                        return (
-                          <div key={item.id} className="border border-gray-200 rounded-xl p-3 bg-slate-50/70 space-y-2">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="font-mono text-[11px] font-bold text-slate-400">#{idx + 1}</span>
-                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${confClass}`}>
-                                  {confText}
-                                </span>
-                                {(item.segment || item.rig) && (
-                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white border border-gray-200 text-slate-600">
-                                    {[item.segment, item.rig].filter(Boolean).join(' • ')}
-                                  </span>
-                                )}
-                                {item.height && item.height > 0 ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSwapScannedHeight(item.id)}
-                                    className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700 transition-colors"
-                                  >
-                                    {t[lang].scanSwapHeight.replace('{h}', String(item.height))}
-                                  </button>
-                                ) : null}
-                              </div>
-                              {scannedItems.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => setScannedItems(prev => prev.filter(x => x.id !== item.id))}
-                                  className="text-red-500 hover:text-red-700 p-1"
-                                  aria-label={t[lang].delete}
-                                >
-                                  <Trash2 size={14} />
-                                </button>
+                          {(scanDocumentTitle || scanTrailerLicense) && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {scanDocumentTitle && (
+                                <p className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-0.5 inline-block">
+                                  {isLoadoutOrBackloadTitle(scanDocumentTitle) ? `${t[lang].autoProjectTitleHint} ` : ''}{scanDocumentTitle}
+                                </p>
+                              )}
+                              {scanTrailerLicense && (
+                                <p className="text-[11px] font-bold text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-0.5 inline-block">
+                                  {t[lang].autoLicenseHint} {scanTrailerLicense}
+                                </p>
                               )}
                             </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setScannedItems(prev => [
+                              ...prev,
+                              {
+                                id: crypto.randomUUID?.() || Math.random().toString(36).substring(2, 11),
+                                type: 'BASKET',
+                                serialNumber: '',
+                                segment: '',
+                                rig: '',
+                                length: 0,
+                                width: 0,
+                                height: 0,
+                                hasWeight: false,
+                                weight: null,
+                                confidence: 'low',
+                                needsReview: true,
+                                reviewReason: '',
+                                notes: ''
+                              }
+                            ])
+                          }
+                          className="text-xs font-bold text-blue-600 hover:text-blue-700 flex items-center gap-1"
+                        >
+                          <Plus size={14} /> {t[lang].addToManifest}
+                        </button>
+                      </div>
 
-                            {item.notes && (
-                              <p className="text-[11px] text-slate-600 leading-snug">{item.notes}</p>
-                            )}
+                      {scannedItems.every(it => (it.weight || 0) <= 0) && (
+                        <div className="bg-slate-100 border border-slate-200 rounded-xl px-3.5 py-2 text-[11px] text-slate-700 font-semibold flex items-center gap-2">
+                          <Info size={14} className="shrink-0 text-slate-500" />
+                          <span>{t[lang].scanNoWeightNotice}</span>
+                        </div>
+                      )}
 
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                              <div>
-                                <label className="block text-[10px] font-bold text-gray-500 mb-0.5">{t[lang].itemType}</label>
-                                <input
-                                  value={item.type}
-                                  onChange={e => handleUpdateScannedItem(item.id, 'type', e.target.value)}
-                                  className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-bold outline-none focus:border-amber-500"
-                                />
+                      {/* Desktop Verification Table */}
+                      <div className="hidden sm:block border border-gray-200 rounded-xl overflow-x-auto bg-white">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="bg-slate-50 border-b border-gray-200 text-[10px] uppercase font-black text-slate-500">
+                              <th className="py-2.5 px-2.5 w-8 text-center">#</th>
+                              <th className="py-2.5 px-2">{t[lang].type}</th>
+                              <th className="py-2.5 px-2">{t[lang].series}</th>
+                              <th className="py-2.5 px-2 text-right w-20">{t[lang].length}</th>
+                              <th className="py-2.5 px-2 text-right w-20">{t[lang].width}</th>
+                              <th className="py-2.5 px-2 text-right w-20">{t[lang].heightShort}</th>
+                              <th className="py-2.5 px-2 text-right w-24">{t[lang].weight}</th>
+                              <th className="py-2.5 px-2 w-44">{t[lang].pasteStatusCol}</th>
+                              <th className="py-2.5 px-2 w-9"></th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-gray-100">
+                            {scannedItems.map((item, idx) => {
+                              const check = rowChecks[idx];
+                              const rowBg = check.invalidDim
+                                ? 'bg-red-50/70'
+                                : check.needsReview
+                                ? 'bg-amber-50/60'
+                                : 'hover:bg-slate-50/70';
+                              return (
+                                <tr key={item.id} className={rowBg}>
+                                  <td className="py-1.5 px-2 text-center font-mono text-[11px] text-slate-400 tabular-nums">
+                                    {idx + 1}
+                                  </td>
+                                  <td className="py-1.5 px-1.5">
+                                    <input
+                                      value={item.type}
+                                      onChange={e => handleUpdateScannedItem(item.id, 'type', e.target.value)}
+                                      className="w-full bg-white border border-gray-200 rounded px-2 py-1 text-xs font-bold outline-none focus:border-amber-500"
+                                    />
+                                  </td>
+                                  <td className="py-1.5 px-1.5">
+                                    <input
+                                      value={item.serialNumber}
+                                      onChange={e => handleUpdateScannedItem(item.id, 'serialNumber', e.target.value)}
+                                      className={`w-full bg-white border rounded px-2 py-1 text-xs font-mono outline-none focus:border-amber-500 ${!item.serialNumber.trim() ? 'border-amber-300 bg-amber-50/40' : 'border-gray-200'}`}
+                                    />
+                                  </td>
+                                  <td className="py-1.5 px-1.5">
+                                    <input
+                                      type="number"
+                                      value={item.length || ''}
+                                      onChange={e => handleUpdateScannedItem(item.id, 'length', Number(e.target.value))}
+                                      className={`w-full bg-white border rounded px-2 py-1 text-xs font-mono text-right tabular-nums outline-none focus:border-amber-500 ${item.length <= 0 ? 'border-red-400 bg-red-50' : 'border-gray-200'}`}
+                                    />
+                                  </td>
+                                  <td className="py-1.5 px-1.5">
+                                    <input
+                                      type="number"
+                                      value={item.width || ''}
+                                      onChange={e => handleUpdateScannedItem(item.id, 'width', Number(e.target.value))}
+                                      className={`w-full bg-white border rounded px-2 py-1 text-xs font-mono text-right tabular-nums outline-none focus:border-amber-500 ${item.width <= 0 ? 'border-red-400 bg-red-50' : 'border-gray-200'}`}
+                                    />
+                                  </td>
+                                  <td className="py-1.5 px-1.5">
+                                    <input
+                                      type="number"
+                                      placeholder="0"
+                                      value={item.height || ''}
+                                      onChange={e => handleUpdateScannedItem(item.id, 'height', Number(e.target.value))}
+                                      className="w-full bg-white border border-gray-200 rounded px-2 py-1 text-xs font-mono text-right tabular-nums outline-none focus:border-amber-500"
+                                    />
+                                  </td>
+                                  <td className="py-1.5 px-1.5">
+                                    <input
+                                      type="number"
+                                      placeholder="0"
+                                      value={item.weight ?? ''}
+                                      onChange={e =>
+                                        handleUpdateScannedItem(
+                                          item.id,
+                                          'weight',
+                                          e.target.value === '' ? null : Number(e.target.value)
+                                        )
+                                      }
+                                      className={`w-full bg-white border rounded px-2 py-1 text-xs font-mono text-right tabular-nums outline-none focus:border-amber-500 ${check.noWeight ? 'border-amber-300 bg-amber-50/40' : 'border-gray-200'}`}
+                                    />
+                                  </td>
+                                  <td className="py-1.5 px-2">
+                                    <div className="space-y-1">
+                                      {check.invalidDim ? (
+                                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-red-100 text-red-700 border border-red-200">
+                                          <AlertTriangle size={11} className="shrink-0" />
+                                          <span>{check.reasonText}</span>
+                                        </span>
+                                      ) : check.needsReview ? (
+                                        <div className="space-y-0.5">
+                                          <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300">
+                                            <AlertTriangle size={11} className="shrink-0" />
+                                            <span>{t[lang].scanNeedsReview}</span>
+                                          </span>
+                                          {check.reasonText && (
+                                            <p className="text-[10px] font-semibold text-amber-800 leading-tight">{check.reasonText}</p>
+                                          )}
+                                        </div>
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
+                                          <CheckCircle2 size={12} className="shrink-0" />
+                                          <span>{t[lang].pasteReady}</span>
+                                        </span>
+                                      )}
+                                      {item.height && item.height > 0 ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleSwapScannedHeight(item.id)}
+                                          className="text-[10px] font-bold text-blue-600 hover:underline block"
+                                        >
+                                          {t[lang].scanSwapHeight.replace('{h}', String(item.height))}
+                                        </button>
+                                      ) : null}
+                                    </div>
+                                  </td>
+                                  <td className="py-1.5 px-1.5 text-center">
+                                    {scannedItems.length > 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setScannedItems(prev => prev.filter(x => x.id !== item.id))}
+                                        className="text-red-500 hover:text-red-700 p-1"
+                                        aria-label={t[lang].delete}
+                                      >
+                                        <Trash2 size={14} />
+                                      </button>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {/* Mobile Editable Cards */}
+                      <div className="sm:hidden space-y-2.5">
+                        {scannedItems.map((item, idx) => {
+                          const check = rowChecks[idx];
+                          return (
+                            <div
+                              key={item.id}
+                              className={`border rounded-xl p-3 space-y-2 ${check.invalidDim ? 'bg-red-50/70 border-red-200' : check.needsReview ? 'bg-amber-50/60 border-amber-200' : 'bg-slate-50/70 border-gray-200'}`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-mono text-[11px] font-bold text-slate-400">#{idx + 1}</span>
+                                  {check.invalidDim ? (
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-red-100 text-red-700 border border-red-200">
+                                      <AlertTriangle size={11} />
+                                      <span>{check.reasonText}</span>
+                                    </span>
+                                  ) : check.needsReview ? (
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300">
+                                      <AlertTriangle size={11} />
+                                      <span>{t[lang].scanNeedsReview}</span>
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                      <CheckCircle2 size={11} />
+                                      <span>{t[lang].pasteReady}</span>
+                                    </span>
+                                  )}
+                                  {item.height && item.height > 0 ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSwapScannedHeight(item.id)}
+                                      className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700 transition-colors"
+                                    >
+                                      {t[lang].scanSwapHeight.replace('{h}', String(item.height))}
+                                    </button>
+                                  ) : null}
+                                </div>
+                                {scannedItems.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setScannedItems(prev => prev.filter(x => x.id !== item.id))}
+                                    className="text-red-500 hover:text-red-700 p-1"
+                                    aria-label={t[lang].delete}
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                )}
                               </div>
-                              <div>
-                                <label className="block text-[10px] font-bold text-gray-500 mb-0.5">{t[lang].serialNumber}</label>
-                                <input
-                                  value={item.serialNumber}
-                                  onChange={e => handleUpdateScannedItem(item.id, 'serialNumber', e.target.value)}
-                                  className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold outline-none focus:border-amber-500"
-                                />
+
+                              {check.needsReview && !check.invalidDim && check.reasonText && (
+                                <p className="text-[11px] font-semibold text-amber-800 leading-snug">{check.reasonText}</p>
+                              )}
+
+                              <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                  <label className="block text-[10px] font-bold text-gray-500 mb-0.5">{t[lang].itemType}</label>
+                                  <input
+                                    value={item.type}
+                                    onChange={e => handleUpdateScannedItem(item.id, 'type', e.target.value)}
+                                    className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-bold outline-none focus:border-amber-500"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-gray-500 mb-0.5">{t[lang].serialNumber}</label>
+                                  <input
+                                    value={item.serialNumber}
+                                    onChange={e => handleUpdateScannedItem(item.id, 'serialNumber', e.target.value)}
+                                    className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold outline-none focus:border-amber-500"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                  <label className="block text-[10px] font-bold text-gray-500 mb-0.5">{t[lang].length}</label>
+                                  <input
+                                    type="number"
+                                    value={item.length || ''}
+                                    onChange={e => handleUpdateScannedItem(item.id, 'length', Number(e.target.value))}
+                                    className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold outline-none focus:border-amber-500"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-gray-500 mb-0.5">{t[lang].width}</label>
+                                  <input
+                                    type="number"
+                                    value={item.width || ''}
+                                    onChange={e => handleUpdateScannedItem(item.id, 'width', Number(e.target.value))}
+                                    className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold outline-none focus:border-amber-500"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-gray-500 mb-0.5">{t[lang].heightShort}</label>
+                                  <input
+                                    type="number"
+                                    placeholder="0"
+                                    value={item.height || ''}
+                                    onChange={e => handleUpdateScannedItem(item.id, 'height', Number(e.target.value))}
+                                    className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold outline-none focus:border-amber-500"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-gray-500 mb-0.5">{t[lang].weight}</label>
+                                  <input
+                                    type="number"
+                                    placeholder="0"
+                                    value={item.weight ?? ''}
+                                    onChange={e =>
+                                      handleUpdateScannedItem(
+                                        item.id,
+                                        'weight',
+                                        e.target.value === '' ? null : Number(e.target.value)
+                                      )
+                                    }
+                                    className={`w-full bg-white border rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold outline-none focus:border-amber-500 ${check.noWeight ? 'border-amber-300 bg-amber-50/40' : 'border-gray-200'}`}
+                                  />
+                                </div>
                               </div>
                             </div>
-
-                            <div className="grid grid-cols-3 gap-2">
-                              <div>
-                                <label className="block text-[10px] font-bold text-gray-500 mb-0.5">{t[lang].length}</label>
-                                <input
-                                  type="number"
-                                  value={item.length || ''}
-                                  onChange={e => handleUpdateScannedItem(item.id, 'length', Number(e.target.value))}
-                                  className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold outline-none focus:border-amber-500"
-                                />
-                              </div>
-                              <div>
-                                <label className="block text-[10px] font-bold text-gray-500 mb-0.5">{t[lang].width}</label>
-                                <input
-                                  type="number"
-                                  value={item.width || ''}
-                                  onChange={e => handleUpdateScannedItem(item.id, 'width', Number(e.target.value))}
-                                  className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold outline-none focus:border-amber-500"
-                                />
-                              </div>
-                              <div>
-                                <label className="block text-[10px] font-bold text-gray-500 mb-0.5">{t[lang].weight}</label>
-                                <input
-                                  type="number"
-                                  placeholder="0"
-                                  value={item.weight || ''}
-                                  onChange={e => handleUpdateScannedItem(item.id, 'weight', Number(e.target.value))}
-                                  className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold outline-none focus:border-amber-500"
-                                />
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
 
               <div className="px-5 py-4 sm:px-8 sm:py-5 bg-slate-50 border-t border-gray-100 flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-2.5">
@@ -2600,10 +2845,11 @@ export default function App() {
                             <th className="py-2.5 px-2.5 w-8 text-center">#</th>
                             <th className="py-2.5 px-2">{t[lang].type}</th>
                             <th className="py-2.5 px-2">{t[lang].series}</th>
-                            <th className="py-2.5 px-2 text-right w-24">{t[lang].length}</th>
-                            <th className="py-2.5 px-2 text-right w-24">{t[lang].width}</th>
+                            <th className="py-2.5 px-2 text-right w-20">{t[lang].length}</th>
+                            <th className="py-2.5 px-2 text-right w-20">{t[lang].width}</th>
+                            <th className="py-2.5 px-2 text-right w-20">{t[lang].heightShort}</th>
                             <th className="py-2.5 px-2 text-right w-24">{t[lang].weight}</th>
-                            <th className="py-2.5 px-2 w-48">{t[lang].pasteStatusCol}</th>
+                            <th className="py-2.5 px-2 w-44">{t[lang].pasteStatusCol}</th>
                             <th className="py-2.5 px-2 w-10"></th>
                           </tr>
                         </thead>
@@ -2648,6 +2894,15 @@ export default function App() {
                                     value={row.width || ''}
                                     onChange={e => handleUpdatePasteRow(row.id, 'width', Number(e.target.value))}
                                     className={`w-full bg-white border rounded px-2 py-1 text-xs font-mono text-right tabular-nums outline-none focus:border-amber-500 ${row.width <= 0 ? 'border-red-400 bg-red-50' : 'border-gray-200'}`}
+                                  />
+                                </td>
+                                <td className="py-1.5 px-1.5">
+                                  <input
+                                    type="number"
+                                    placeholder="0"
+                                    value={row.height || ''}
+                                    onChange={e => handleUpdatePasteRow(row.id, 'height', Number(e.target.value))}
+                                    className="w-full bg-white border border-gray-200 rounded px-2 py-1 text-xs font-mono text-right tabular-nums outline-none focus:border-amber-500"
                                   />
                                 </td>
                                 <td className="py-1.5 px-1.5">
@@ -2764,7 +3019,7 @@ export default function App() {
                                 className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-mono outline-none focus:border-amber-500"
                               />
                             </div>
-                            <div className="grid grid-cols-3 gap-2">
+                            <div className="grid grid-cols-2 gap-2">
                               <input
                                 type="number"
                                 placeholder={t[lang].length}
@@ -2778,6 +3033,13 @@ export default function App() {
                                 value={row.width || ''}
                                 onChange={e => handleUpdatePasteRow(row.id, 'width', Number(e.target.value))}
                                 className={`w-full bg-white border rounded-lg px-2 py-1.5 text-xs font-mono outline-none focus:border-amber-500 ${row.width <= 0 ? 'border-red-400' : 'border-gray-200'}`}
+                              />
+                              <input
+                                type="number"
+                                placeholder={t[lang].heightShort}
+                                value={row.height || ''}
+                                onChange={e => handleUpdatePasteRow(row.id, 'height', Number(e.target.value))}
+                                className="w-full bg-white border border-gray-200 rounded-lg px-2 py-1.5 text-xs font-mono outline-none focus:border-amber-500"
                               />
                               <input
                                 type="number"

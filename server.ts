@@ -130,18 +130,24 @@ app.post('/api/extract-ccu', async (req, res) => {
 
     const ai = createGeminiClient();
 
-    const promptText = `Oil & Gas offshore CCU inspection extractor. Extract CCU items from this nameplate, stencil, Load-Out List, or Packing Details sheet into JSON.
-RULES:
-1. Extract every real cargo row top-to-bottom. NEVER include "TOTAL ..." summary rows. Keep identical-size rows separate when serial numbers differ. Ignore NO./Qty integer columns.
-2. If Type + Serial share one cell (e.g. "MINI CONTAINER AME6068"), split into type ("MINI CONTAINER") and serialNumber ("AME6068").
-3. Dimensions in cm (1m=100cm, 1mm=0.1cm, 1ft=30.48cm):
-   - L|W|H labeled or 3 columns (Col1|Col2|Col3): length=max(Col1,Col2), width=min(Col1,Col2), height=Col3.
-   - 2 dimensions: length=max(d1,d2), width=min(d1,d2), height=0.
-4. weight in kg (strip commas, 1t=1000kg, 1lb=0.4536kg). Return 0 if not shown.
-5. segment/rig: "" unless clearly present in a cargo row column.
-6. confidence: "high" | "medium" | "low". Set notes="" when confidence is "high"; otherwise brief ${lang === 'th' ? 'Thai' : 'English'} review note.
-7. documentTitle: Full Loadout/Backload/ย้าย title (omit preceding date/OT/QAQC text, join wrapped lines like "... via GS Manisha"), or "".
-8. trailerLicense: Printed/handwritten truck plate after ทะเบียน/Plate (e.g. "78-1440 / 78-1460 Bkk"), or "".`;
+    const systemInstruction = `คุณคือระบบสกัดข้อมูลเอกสารโลจิสติกส์และ CCU (Cargo Carrying Units) ทำหน้าที่อ่านภาพตารางเอกสาร (ทั้งภาพถ่ายกระดาษ, แคปหน้าจอ, ป้ายเพลท DNV/ISO) แล้วแปลงเป็น JSON ที่พร้อมนำเข้าสู่ระบบตรวจสอบ
+
+กฎการสกัดข้อมูล:
+1. ดึงเฉพาะรายการอุปกรณ์/แพ็กเกจ (Item rows) เท่านั้น ห้ามดึงแถวสรุปยอด (เช่น TOTAL ... PACKAGE), หัวตาราง, หรือข้อความลายมือที่เขียนเพิ่มนอกตาราง (เช่น ทะเบียนรถ เบอร์โทรศัพท์) เข้ามาเป็นรายการสินค้า
+2. แยกฟิลด์ต่อ 1 รายการดังนี้:
+   - type: ชื่อประเภทอุปกรณ์เป็นภาษาอังกฤษมาตรฐาน (เช่น BASKET, MINI CONTAINER, CONTAINER, TOTE TANK, PALLET CARRIER, SPOOLER, WORKSHOP CONTAINER, PIPE RACK, LOOSE TOOL) โดยตัดคำว่า SN: หรือรหัสซีเรียลออกให้หมด
+   - serialNumber: รหัสซีเรียลเพียวๆ แยกออกมาจากช่อง Package Type กรณีเขียนรวมกัน โดยตัดคำว่า "SN:", "SN :", "S/N:" และวงเล็บ (...) ออก (เช่น "Basket SN: AORU123108-2" -> type: "BASKET", serialNumber: "AORU123108-2"; "10 ft HH Basket (OEGU144409-4)" -> type: "10 FT HH BASKET", serialNumber: "OEGU144409-4"; "MINI CONTAINER AME6068" -> type: "MINI CONTAINER", serialNumber: "AME6068")
+   - segment: รหัส Segment ถ้ามีคอลัมน์ในแถวสินค้า (เช่น CMT, GSS, Testing) ถ้าไม่มีใส่ ""
+   - rig: ชื่อ Rig/เรือ/ปลายทาง ถ้ามีคอลัมน์ในแถวสินค้า (เช่น GHTH, COSL GIFT) ถ้าไม่มีใส่ ""
+   - length, width, height: หน่วยเซนติเมตร (cm) แปลง 1m=100cm, 1mm=0.1cm, 1ft=30.48cm โดยให้ length = max(L, W), width = min(L, W), height = H (ถ้าไม่มีค่า H ให้ใส่ 0)
+   - hasWeight: true หากเอกสารมีคอลัมน์/ตัวเลขน้ำหนักของรายการนี้, false หากเอกสารไม่มีข้อมูลน้ำหนัก (ห้ามเดาตัวเลขน้ำหนักเอง)
+   - weight: น้ำหนัก (kg) ตัวเลขเท่านั้น (แปลง 1,610 -> 1610, 7540.000 -> 7540; 1t=1000kg, 1lb=0.4536kg) หากไม่มีข้อมูลน้ำหนักให้ใส่ 0 และตั้ง hasWeight=false
+   - confidence: "high" | "medium" | "low"
+   - needsReview: true หาก weight ไม่มี/เป็น 0, serialNumber ว่างหรือเบลอ, หรือค่า L/W/H ขาดหายไปช่องใดช่องหนึ่ง
+   - reviewReason: เหตุผลสั้นๆ เป็น${lang === 'th' ? 'ภาษาไทย' : 'English'} เมื่อ needsReview=true (เช่น "${lang === 'th' ? 'ไม่พบข้อมูลน้ำหนักในเอกสาร' : 'No weight in document'}") มิฉะนั้นใส่ ""
+3. ฟิลด์ระดับเอกสาร:
+   - documentTitle: ชื่อหัวข้อ Loadout / Load out / Backload / ย้าย (ตัดวันที่และข้อความ OT/QAQC ด้านหน้าออก และต่อบรรทัดที่ตัดคำเช่น "... via GS Manisha") ถ้าไม่มีใส่ ""
+   - trailerLicense: ป้ายทะเบียนรถบรรทุก/เทรลเลอร์ที่พิมพ์หรือเขียนกำกับ เช่น "ทะเบียน : 78-1440 / 78-1460 Bkk" -> "78-1440 / 78-1460 Bkk" (ห้ามนำไปใส่ใน items) ถ้าไม่มีใส่ ""`;
 
     const imageParts = [
       {
@@ -150,7 +156,7 @@ RULES:
           data: base64Clean,
         },
       },
-      { text: promptText },
+      { text: 'Extract all CCU cargo rows and document metadata into JSON.' },
     ];
 
     const responseSchema = {
@@ -170,9 +176,11 @@ RULES:
               length: { type: Type.NUMBER },
               width: { type: Type.NUMBER },
               height: { type: Type.NUMBER },
+              hasWeight: { type: Type.BOOLEAN },
               weight: { type: Type.NUMBER },
               confidence: { type: Type.STRING },
-              notes: { type: Type.STRING },
+              needsReview: { type: Type.BOOLEAN },
+              reviewReason: { type: Type.STRING },
             },
           },
         },
@@ -185,6 +193,7 @@ RULES:
         model: 'gemini-4-hydrogen',
         contents: { parts: imageParts },
         config: {
+          systemInstruction,
           thinkingConfig: {
             thinkingLevel: scanMode === 'accurate' ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
           },
@@ -202,6 +211,7 @@ RULES:
           model: 'gemini-3.5-flash-lite',
           contents: { parts: imageParts },
           config: {
+            systemInstruction,
             responseMimeType: 'application/json',
             responseSchema,
           },
@@ -215,6 +225,7 @@ RULES:
           model: 'gemini-3.5-flash-lite',
           contents: { parts: imageParts },
           config: {
+            systemInstruction,
             responseMimeType: 'application/json',
             responseSchema,
           },
@@ -233,9 +244,11 @@ RULES:
         length?: number;
         width?: number;
         height?: number;
-        weight?: number;
+        hasWeight?: boolean;
+        weight?: number | null;
         confidence?: string;
-        notes?: string;
+        needsReview?: boolean;
+        reviewReason?: string;
       }>;
     };
 
@@ -248,17 +261,42 @@ RULES:
           const rawH = roundDim(it.height);
           const normL = rawL > 0 && rawW > 0 ? Math.max(rawL, rawW) : rawL;
           const normW = rawL > 0 && rawW > 0 ? Math.min(rawL, rawW) : rawW;
+          const rawWeight = Math.max(0, Math.round(Number(it.weight) || 0));
+          const hasWeight = it.hasWeight !== false && rawWeight > 0;
+          const serialNumber = String(it.serialNumber || '').replace(/^(?:sn\s*[:：\-]?\s*)/i, '').replace(/^\((.+)\)$/, '$1').trim();
+
+          const missingReasons: string[] = [];
+          if (!hasWeight) {
+            missingReasons.push(lang === 'th' ? 'ไม่พบข้อมูลน้ำหนักในเอกสาร' : 'No weight in document');
+          }
+          if (!serialNumber) {
+            missingReasons.push(lang === 'th' ? 'ไม่มีซีเรียล' : 'Missing serial');
+          }
+          if (normL <= 0 || normW <= 0) {
+            missingReasons.push(lang === 'th' ? 'ขนาด ก×ย ไม่ครบ' : 'Missing L×W');
+          } else if (rawH <= 0) {
+            missingReasons.push(lang === 'th' ? 'ไม่มีค่าสูง (H)' : 'Missing height (H)');
+          }
+
+          const modelReason = String(it.reviewReason || '').trim();
+          const confidence = it.confidence === 'high' || it.confidence === 'medium' ? it.confidence : 'low';
+          const needsReview = Boolean(it.needsReview) || missingReasons.length > 0 || confidence !== 'high';
+          const reviewReason = modelReason || missingReasons.join(' · ');
+
           return {
             type: String(it.type || 'CCU').trim(),
-            serialNumber: String(it.serialNumber || '').trim(),
+            serialNumber,
             segment: String(it.segment || '').trim(),
             rig: String(it.rig || '').trim(),
             length: normL,
             width: normW,
             height: rawH,
-            weight: Math.max(0, Math.round(Number(it.weight) || 0)),
-            confidence: it.confidence === 'high' || it.confidence === 'medium' ? it.confidence : 'low',
-            notes: String(it.notes || '').trim(),
+            hasWeight,
+            weight: hasWeight ? rawWeight : null,
+            confidence,
+            needsReview,
+            reviewReason,
+            notes: reviewReason,
           };
         })
       : [];

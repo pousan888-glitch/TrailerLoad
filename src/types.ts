@@ -6,6 +6,7 @@ export interface CargoItem {
   rig: string;
   length: number; // in cm
   width: number;  // in cm
+  height?: number; // in cm
   weight: number; // in kg
   manualTrailerIndex?: number;
 }
