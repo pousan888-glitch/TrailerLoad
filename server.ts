@@ -130,24 +130,23 @@ app.post('/api/extract-ccu', async (req, res) => {
 
     const ai = createGeminiClient();
 
-    const systemInstruction = `คุณคือระบบสกัดข้อมูลเอกสารโลจิสติกส์และ CCU (Cargo Carrying Units) ทำหน้าที่อ่านภาพตารางเอกสาร (ทั้งภาพถ่ายกระดาษ, แคปหน้าจอ, ป้ายเพลท DNV/ISO) แล้วแปลงเป็น JSON ที่พร้อมนำเข้าสู่ระบบตรวจสอบ
+    const systemInstruction = `Extract CCU (Cargo Carrying Units) cargo table rows and document metadata into JSON.
 
-กฎการสกัดข้อมูล:
-1. ดึงเฉพาะรายการอุปกรณ์/แพ็กเกจ (Item rows) เท่านั้น ห้ามดึงแถวสรุปยอด (เช่น TOTAL ... PACKAGE), หัวตาราง, หรือข้อความลายมือที่เขียนเพิ่มนอกตาราง (เช่น ทะเบียนรถ เบอร์โทรศัพท์) เข้ามาเป็นรายการสินค้า
-2. แยกฟิลด์ต่อ 1 รายการดังนี้:
-   - type: ชื่อประเภทอุปกรณ์เป็นภาษาอังกฤษมาตรฐาน (เช่น BASKET, MINI CONTAINER, CONTAINER, TOTE TANK, PALLET CARRIER, SPOOLER, WORKSHOP CONTAINER, PIPE RACK, LOOSE TOOL) โดยตัดคำว่า SN: หรือรหัสซีเรียลออกให้หมด
-   - serialNumber: รหัสซีเรียลเพียวๆ แยกออกมาจากช่อง Package Type กรณีเขียนรวมกัน โดยตัดคำว่า "SN:", "SN :", "S/N:" และวงเล็บ (...) ออก (เช่น "Basket SN: AORU123108-2" -> type: "BASKET", serialNumber: "AORU123108-2"; "10 ft HH Basket (OEGU144409-4)" -> type: "10 FT HH BASKET", serialNumber: "OEGU144409-4"; "MINI CONTAINER AME6068" -> type: "MINI CONTAINER", serialNumber: "AME6068")
-   - segment: รหัส Segment ถ้ามีคอลัมน์ในแถวสินค้า (เช่น CMT, GSS, Testing) ถ้าไม่มีใส่ ""
-   - rig: ชื่อ Rig/เรือ/ปลายทาง ถ้ามีคอลัมน์ในแถวสินค้า (เช่น GHTH, COSL GIFT) ถ้าไม่มีใส่ ""
-   - length, width, height: หน่วยเซนติเมตร (cm) แปลง 1m=100cm, 1mm=0.1cm, 1ft=30.48cm โดยให้ length = max(L, W), width = min(L, W), height = H (ถ้าไม่มีค่า H ให้ใส่ 0)
-   - hasWeight: true หากเอกสารมีคอลัมน์/ตัวเลขน้ำหนักของรายการนี้, false หากเอกสารไม่มีข้อมูลน้ำหนัก (ห้ามเดาตัวเลขน้ำหนักเอง)
-   - weight: น้ำหนัก (kg) ตัวเลขเท่านั้น (แปลง 1,610 -> 1610, 7540.000 -> 7540; 1t=1000kg, 1lb=0.4536kg) หากไม่มีข้อมูลน้ำหนักให้ใส่ 0 และตั้ง hasWeight=false
-   - confidence: "high" | "medium" | "low"
-   - needsReview: true หาก weight ไม่มี/เป็น 0, serialNumber ว่างหรือเบลอ, หรือค่า L/W/H ขาดหายไปช่องใดช่องหนึ่ง
-   - reviewReason: เหตุผลสั้นๆ เป็น${lang === 'th' ? 'ภาษาไทย' : 'English'} เมื่อ needsReview=true (เช่น "${lang === 'th' ? 'ไม่พบข้อมูลน้ำหนักในเอกสาร' : 'No weight in document'}") มิฉะนั้นใส่ ""
-3. ฟิลด์ระดับเอกสาร:
-   - documentTitle: ชื่อหัวข้อ Loadout / Load out / Backload / ย้าย (ตัดวันที่และข้อความ OT/QAQC ด้านหน้าออก และต่อบรรทัดที่ตัดคำเช่น "... via GS Manisha") ถ้าไม่มีใส่ ""
-   - trailerLicense: ป้ายทะเบียนรถบรรทุก/เทรลเลอร์ที่พิมพ์หรือเขียนกำกับ เช่น "ทะเบียน : 78-1440 / 78-1460 Bkk" -> "78-1440 / 78-1460 Bkk" (ห้ามนำไปใส่ใน items) ถ้าไม่มีใส่ ""`;
+Rules:
+1. Extract ONLY cargo/package item rows into items[]. NEVER include TOTAL summary rows (e.g. "TOTAL 1 PACKAGE"), table headers, or handwritten phone numbers/notes outside the table.
+2. For each item in items[]:
+   - type: Standard English CCU name without serial (e.g. "TOTE TANK", "BASKET", "10 FT HH BASKET", "MINI CONTAINER", "CONTAINER", "PALLET CARRIER", "SPOOLER", "WORKSHOP CONTAINER", "PIPE RACK", "LOOSE TOOL").
+   - serialNumber: Pure serial string separated from Package Type (strip "SN:", "SN :", "S/N:", and parentheses "(...)"). Examples: "Basket SN: AORU123108-2" -> type: "BASKET", serialNumber: "AORU123108-2"; "10 ft HH Basket (OEGU144409-4)" -> type: "10 FT HH BASKET", serialNumber: "OEGU144409-4"; "MINI CONTAINER AME6068" -> type: "MINI CONTAINER", serialNumber: "AME6068".
+   - segment, rig: Extract from row columns if present (e.g. "CMT", "GSS", "GHTH"), else "".
+   - length, width, height: Centimeters (cm). Convert 1m=100cm, 1mm=0.1cm, 1ft=30.48cm. Set length=max(L,W), width=min(L,W), height=H (0 if height column missing).
+   - hasWeight: true if the document/row specifies a weight value, false if the document has NO weight column (NEVER guess or invent weight).
+   - weight: Numeric weight in kg (strip commas/decimals like 1,610 -> 1610; convert 1t=1000kg, 1lb=0.4536kg), or 0 when hasWeight=false.
+   - confidence: "high" | "medium" | "low".
+   - needsReview: true if hasWeight=false, weight<=0, serialNumber is empty/blurry, or any of L/W/H is missing.
+   - reviewReason: Concise reason in ${lang === 'th' ? 'Thai' : 'English'} when needsReview=true (e.g. "${lang === 'th' ? 'ไม่พบข้อมูลน้ำหนักในเอกสาร' : 'No weight in document'}"), else "".
+3. Document metadata (keep brief; never write explanations):
+   - documentTitle: Loadout / Load out / Backload heading without date or OT/QAQC prefixes (join wrapped lines like "... via GS Manisha"), or "".
+   - trailerLicense: Truck license plate ONLY if explicitly written/labeled with "ทะเบียน" or "Plate" (e.g. "ทะเบียน : 78-1440 / 78-1460 Bkk" -> "78-1440 / 78-1460 Bkk"). NEVER output phone numbers (like 092...), "SLB-Private", or reasoning text. Return "" if no license plate is present.`;
 
     const imageParts = [
       {
@@ -156,18 +155,31 @@ app.post('/api/extract-ccu', async (req, res) => {
           data: base64Clean,
         },
       },
-      { text: 'Extract all CCU cargo rows and document metadata into JSON.' },
+      { text: 'Extract JSON.' },
     ];
 
     const responseSchema = {
       type: Type.OBJECT,
+      propertyOrdering: ['items', 'documentTitle', 'trailerLicense'],
       properties: {
-        documentTitle: { type: Type.STRING },
-        trailerLicense: { type: Type.STRING },
         items: {
           type: Type.ARRAY,
           items: {
             type: Type.OBJECT,
+            propertyOrdering: [
+              'type',
+              'serialNumber',
+              'segment',
+              'rig',
+              'length',
+              'width',
+              'height',
+              'hasWeight',
+              'weight',
+              'confidence',
+              'needsReview',
+              'reviewReason',
+            ],
             properties: {
               type: { type: Type.STRING },
               serialNumber: { type: Type.STRING },
@@ -183,6 +195,16 @@ app.post('/api/extract-ccu', async (req, res) => {
               reviewReason: { type: Type.STRING },
             },
           },
+        },
+        documentTitle: {
+          type: Type.STRING,
+          maxLength: 80,
+          description: 'Short Loadout/Backload title without date or OT/QAQC prefix, or empty string.',
+        },
+        trailerLicense: {
+          type: Type.STRING,
+          maxLength: 50,
+          description: 'Truck plate ONLY if explicitly labeled ทะเบียน/Plate (e.g. 78-1440 / 78-1460 Bkk). Empty string if none. NEVER output phone numbers, notes, or explanations.',
         },
       },
     };
@@ -254,6 +276,28 @@ app.post('/api/extract-ccu', async (req, res) => {
 
     const roundDim = (n: unknown) => Math.max(0, Math.round((Number(n) || 0) * 10) / 10);
 
+    const sanitizeTrailerLicense = (raw: unknown): string => {
+      const cleaned = String(raw || '')
+        .replace(/^(?:ทะเบียน\s*[:：]?\s*|plate\s*[:：]?\s*)/i, '')
+        .trim();
+      if (!cleaned || cleaned.length > 55) return '';
+      const lower = cleaned.toLowerCase();
+      if (
+        lower.includes('slb-private') ||
+        lower.includes('handwritten') ||
+        lower.includes('instruction') ||
+        lower.includes('not a truck') ||
+        lower.includes('empty string')
+      ) {
+        return '';
+      }
+      // Reject standalone 9-10 digit Thai mobile/landline phone numbers starting with 0
+      if (/^0[689]\d[\d\s-]{6,10}$/.test(cleaned)) {
+        return '';
+      }
+      return cleaned;
+    };
+
     const items = Array.isArray(parsed.items)
       ? parsed.items.map((it) => {
           const rawL = roundDim(it.length);
@@ -302,8 +346,8 @@ app.post('/api/extract-ccu', async (req, res) => {
       : [];
 
     res.json({
-      documentTitle: String(parsed.documentTitle || '').trim(),
-      trailerLicense: String(parsed.trailerLicense || '').trim(),
+      documentTitle: String(parsed.documentTitle || '').trim().slice(0, 120),
+      trailerLicense: sanitizeTrailerLicense(parsed.trailerLicense),
       items,
     });
   } catch (err) {
